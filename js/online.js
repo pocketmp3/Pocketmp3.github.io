@@ -31,13 +31,24 @@ let useJsonp = false;
 export async function itunesSearch(params, { signal } = {}) {
   const url = `https://itunes.apple.com/search?${new URLSearchParams(params)}`;
   if (!useJsonp) {
-    try {
-      const res = await fetch(url, { signal, credentials: 'omit' });
-      if (res.ok) return await res.json();
-      problems.push(`direct: status ${res.status}`);
-    } catch (err) {
-      if (err.name === 'AbortError') throw err;
-      problems.push(`direct: ${err.name} ${err.message}`);
+    // On iPhones, Apple redirects background requests to the Music app (musics://), which websites
+    // can't follow. Asking for a web page ("text/html") like a normal link avoids that redirect.
+    const tries = [
+      { name: 'page-style', headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } },
+      { name: 'direct', headers: {} }
+    ];
+    for (const t of tries) {
+      try {
+        const res = await fetch(url, { signal, credentials: 'omit', headers: t.headers });
+        if (res.ok) {
+          const text = await res.text();
+          return JSON.parse(text.trim());
+        }
+        problems.push(`${t.name}: status ${res.status}`);
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+        problems.push(`${t.name}: ${err.name} ${err.message}`);
+      }
     }
     useJsonp = true;
   }

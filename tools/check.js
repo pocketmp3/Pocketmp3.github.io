@@ -22,6 +22,14 @@ async function direct() {
     show(li, '1. Direct search', r.ok && t.includes('resultCount'), `status ${r.status}, ${t.length} chars`);
   } catch (e) { show(li, '1. Direct search', false, `${e.name}: ${e.message}`); }
 }
+async function pageStyle() {
+  const li = row('1b. Page-style search');
+  try {
+    const r = await fetch(URL1, { credentials: 'omit', headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+    const t = await r.text();
+    show(li, '1b. Page-style search', r.ok && t.includes('resultCount'), `status ${r.status}, ${t.length} chars`);
+  } catch (e) { show(li, '1b. Page-style search', false, `${e.name}: ${e.message}`); }
+}
 async function directNoCountry() {
   const li = row('2. Direct search (simple)');
   try {
@@ -58,6 +66,7 @@ function info() {
 (async () => {
   info();
   await direct();
+  await pageStyle();
   await directNoCountry();
   await jsonp();
   await image();
