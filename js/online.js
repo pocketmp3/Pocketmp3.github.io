@@ -31,8 +31,8 @@ let useJsonp = false;
 export async function itunesSearch(params, { signal } = {}) {
   const url = `https://itunes.apple.com/search?${new URLSearchParams(params)}`;
   if (!useJsonp) {
-    // On iPhones, Apple redirects background requests to the Music app (musics://), which websites
-    // can't follow. Asking for a web page ("text/html") like a normal link avoids that redirect.
+    // Note: never send media=music. On iPhones Apple then redirects to the Music app (musics://),
+    // which websites can't follow. entity=song / entity=album already limits results to music.
     const tries = [
       { name: 'page-style', headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } },
       { name: 'direct', headers: {} }
@@ -66,7 +66,7 @@ function country() { return (navigator.language || 'en-US').split('-')[1] || 'US
 
 /** Free 30-second previews from the iTunes Search API. */
 export async function searchPreviews(term, { signal } = {}) {
-  const data = await itunesSearch({ term, media: 'music', entity: 'song', limit: '40', country: country() }, { signal });
+  const data = await itunesSearch({ term, entity: 'song', limit: '40', country: country() }, { signal });
   return (data.results || []).filter((r) => r.previewUrl).map((r) => ({
     kind: 'preview',
     title: r.trackName || 'Untitled',
@@ -114,7 +114,7 @@ export function appleEmbed(raw) {
 
 /** Searches Apple Music's catalog (free, no sign-in) for songs and albums that can open in the embedded player. */
 export async function searchCatalog(term, { signal } = {}) {
-  const get = async (entity, limit) => ((await itunesSearch({ term, media: 'music', entity, limit: String(limit), country: country() }, { signal })).results || []);
+  const get = async (entity, limit) => ((await itunesSearch({ term, entity, limit: String(limit), country: country() }, { signal })).results || []);
   const songs = await get('song', 30);
   const albums = await get('album', 15).catch(() => []);
   const art = (r) => (r.artworkUrl100 || '').replace(/100x100bb/, '300x300bb');
