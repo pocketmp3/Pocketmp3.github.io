@@ -1,0 +1,6 @@
+body { font: 18px/1.4 system-ui, sans-serif; margin: 16px; background: #fff; color: #111; }
+li { margin: 10px 0; word-break: break-word; }
+.ok { color: #0a7d32; font-weight: 700; }
+.bad { color: #c0161c; font-weight: 700; }
+small { color: #555; display: block; font-size: 14px; }
+@media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } small { color: #aaa; } }
