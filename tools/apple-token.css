@@ -1,0 +1,17 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f4ecff; color: #1d1626; }
+main { max-width: 520px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 24px; margin: 0 0 8px; }
+h2 { font-size: 19px; margin: 24px 0 8px; }
+.note { color: #5f5270; line-height: 1.45; }
+form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
+label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+input, textarea { font: inherit; font-size: 17px; padding: 12px; border: 1.5px solid #d3c6e4; border-radius: 12px; background: #fff; width: 100%; }
+textarea { font-family: ui-monospace, Menlo, monospace; font-size: 13px; word-break: break-all; }
+button { font: inherit; font-size: 17px; font-weight: 700; color: #fff; background: #8a2be2; border: 0; border-radius: 999px; min-height: 48px; padding: 0 20px; margin-top: 6px; width: 100%; }
+.err { color: #b3261e; font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  body { background: #17111f; color: #f1eaf8; }
+  input, textarea { background: #221b2b; color: #f1eaf8; border-color: #4a3d5a; }
+  .note { color: #b9abc9; }
+}

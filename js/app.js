@@ -1,0 +1,1404 @@
+// PocketMP3 — main app: screens, menus and controls.
+import * as lib from './library.js';
+import * as player from './player.js';
+import * as sound from './sound.js';
+import { attachWheel, attachKeys } from './wheel.js';
+import { searchPreviews, searchCatalog, appleEmbed } from './online.js';
+import * as apple from './apple.js';
+import * as skins from './skins.js';
+import { NoteCatch } from './game.js';
+import { h, icon, hueOf, fmtTime } from './ui.js';
+
+const $ = (id) => document.getElementById(id);
+const device = $('device');
+const viewsEl = $('views');
+const titleEl = $('st-title');
+const fileInput = $('file-input');
+
+/* ---------------- Settings ---------------- */
+const settings = Object.assign(
+  { theme: 'grape', custom: { ...skins.DEFAULT_CUSTOM }, click: true, alarm: { on: false, h: 7, m: 0, sound: 'chime' } },
+  readJson('pd.settings')
+);
+function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || 'null') || {}; } catch { return {}; } }
+function saveSettings() { try { localStorage.setItem('pd.settings', JSON.stringify(settings)); } catch { /* ignore */ } }
+
+/* ---------------- Hold switch ---------------- */
+let held = false;
+function setHold(v) {
+  held = v;
+  device.classList.toggle('held', held);
+  $('hold').setAttribute('aria-checked', String(held));
+  updateStatus();
+  toast(held ? 'Hold is on — controls locked' : 'Hold is off');
+}
+$('hold').addEventListener('click', () => setHold(!held));
+
+/* ---------------- Toast ---------------- */
+let toastTimer = 0;
+function toast(msg, ms = 1600) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+/* ---------------- Status bar ---------------- */
+function updateStatus() {
+  const left = $('st-left');
+  left.replaceChildren(player.state.current ? icon(player.state.playing ? 'play' : 'pause') : '');
+  const right = $('st-right');
+  const d = new Date();
+  right.replaceChildren(held ? icon('lock', 'lock') : '', h('span', { class: 'st-clock', text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '') }));
+}
+setInterval(updateStatus, 15000);
+
+/* ---------------- Views & navigation ---------------- */
+class View {
+  constructor(title) {
+    this.title = title;
+    this.el = h('div', { class: 'view' });
+  }
+  mount() {}
+  unmount() {}
+  destroy() {}
+  refresh() {}
+  tick() {}
+  center() {}
+  centerLong() {}
+  button() { return false; }
+  onPlayer() {}
+}
+
+const stack = [];
+const top = () => stack[stack.length - 1];
+
+function setTitle(t) { titleEl.textContent = t; }
+
+function push(view) {
+  const prev = top();
+  stack.push(view);
+  viewsEl.append(view.el);
+  if (prev) view.el.classList.add('enter-right');
+  if (prev) prev.unmount();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    view.el.classList.remove('enter-right');
+    if (prev) prev.el.classList.add('leave-left');
+  }));
+  setTimeout(() => { if (prev && top() !== prev) { prev.el.hidden = true; prev.el.classList.remove('leave-left'); } }, 280);
+  setTitle(view.title);
+  view.mount();
+  return view;
+}
+
+function pop() {
+  if (stack.length <= 1) return false;
+  const v = stack.pop();
+  v.unmount();
+  v.destroy();
+  v.el.classList.add('leave-right');
+  setTimeout(() => v.el.remove(), 280);
+  const t = top();
+  t.el.hidden = false;
+  t.el.classList.add('leave-left');
+  requestAnimationFrame(() => requestAnimationFrame(() => t.el.classList.remove('leave-left')));
+  setTitle(t.title);
+  t.refresh();
+  t.mount();
+  return true;
+}
+
+function popToRoot() { while (stack.length > 1) pop(); }
+
+function replaceTop(view) {
+  const v = stack.pop();
+  v.unmount();
+  v.destroy();
+  v.el.remove();
+  stack.push(view);
+  viewsEl.append(view.el);
+  setTitle(view.title);
+  view.mount();
+}
+
+/* ---------------- Art helper ---------------- */
+function artBox(artId, name, cls = '') {
+  const box = h('div', { class: `art ${cls}`.trim() });
+  const ph = () => {
+    box.classList.add('ph');
+    box.style.setProperty('--hue', hueOf(name || '?'));
+    box.replaceChildren(icon('note'));
+  };
+  if (artId) {
+    const url = lib.artUrlSync(artId);
+    const set = (u) => {
+      if (!u) return ph();
+      box.classList.remove('ph');
+      box.replaceChildren(h('img', { src: u, alt: '', draggable: 'false' }));
+    };
+    if (url) set(url); else { ph(); lib.artUrl(artId).then(set); }
+  } else ph();
+  return box;
+}
+
+function urlArt(url, name, cls = '') {
+  const box = h('div', { class: `art ${cls}`.trim() });
+  if (url) box.append(h('img', { src: url, alt: '', draggable: 'false', referrerpolicy: 'no-referrer' }));
+  else { box.classList.add('ph'); box.style.setProperty('--hue', hueOf(name || '?')); box.append(icon('note')); }
+  return box;
+}
+
+/* ---------------- List view ---------------- */
+class ListView extends View {
+  constructor(title, source, opts = {}) {
+    super(title);
+    this.source = source;
+    this.opts = opts;
+    this.sel = opts.sel || 0;
+    this.list = h('ul', { class: 'list', role: 'listbox', 'aria-label': title });
+    if (opts.split) {
+      this.side = h('div', { class: 'side' });
+      this.el.classList.add('split');
+      this.el.append(this.list, this.side);
+    } else this.el.append(this.list);
+    this.bindPointer();
+    this.render();
+  }
+
+  items() { return typeof this.source === 'function' ? this.source() : this.source; }
+
+  render() {
+    const prevKey = this.cur?.[this.sel]?.key ?? this.cur?.[this.sel]?.label;
+    const items = this.items();
+    this.cur = items;
+    if (prevKey != null) {
+      const i = items.findIndex((it) => (it.key ?? it.label) === prevKey);
+      if (i >= 0) this.sel = i;
+    }
+    this.sel = Math.min(this.sel, items.length - 1);
+    if (this.sel < 0 || items[this.sel]?.info) this.sel = items.findIndex((it) => !it.info);
+    const rows = items.map((it, i) => {
+      const li = h('li', {
+        class: `row${it.info ? ' info' : ''}${it.section ? ' section' : ''}${it.art !== undefined ? ' with-art' : ''}${it.danger ? ' danger' : ''}`,
+        role: 'option', 'aria-selected': String(i === this.sel), dataset: { i: String(i) }
+      });
+      if (it.art !== undefined) li.append(it.art);
+      const text = h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: it.label }));
+      if (it.sub) text.append(h('span', { class: 'row-sub', text: it.sub }));
+      li.append(text);
+      if (it.check) li.append(h('span', { class: 'row-check', text: '✓' }));
+      if (it.detail != null) li.append(h('span', { class: 'row-detail', text: String(it.detail) }));
+      if (it.arrow) li.append(h('span', { class: 'row-arrow', 'aria-hidden': 'true' }));
+      if (i === this.sel) li.classList.add('sel');
+      return li;
+    });
+    this.list.replaceChildren(...rows);
+    this.ensureVisible();
+    this.updateSide();
+  }
+
+  refresh() { if (typeof this.source === 'function') this.render(); else this.updateSide(); }
+
+  updateSide() {
+    if (!this.side) return;
+    const c = player.state.current;
+    if (c) {
+      this.side.replaceChildren(c.kind !== 'local' ? urlArt(c.artUrl, c.album) : artBox(c.artId, c.album), h('div', { class: 'side-cap', text: c.title }));
+    } else {
+      this.side.replaceChildren(h('div', { class: 'side-logo' }, h('span', { class: 'logo-ring' }), h('span', { text: 'PocketMP3' })));
+    }
+  }
+
+  setSel(i, scroll = true) {
+    const rows = this.list.children;
+    rows[this.sel]?.classList.remove('sel');
+    rows[this.sel]?.setAttribute('aria-selected', 'false');
+    this.sel = i;
+    rows[i]?.classList.add('sel');
+    rows[i]?.setAttribute('aria-selected', 'true');
+    if (scroll) this.ensureVisible();
+  }
+
+  ensureVisible() {
+    const row = this.list.children[this.sel];
+    if (!row) return;
+    const top0 = row.offsetTop;
+    const bottom = top0 + row.offsetHeight;
+    if (top0 < this.list.scrollTop) this.list.scrollTop = top0;
+    else if (bottom > this.list.scrollTop + this.list.clientHeight) this.list.scrollTop = bottom - this.list.clientHeight;
+  }
+
+  tick(d) {
+    const items = this.cur;
+    let i = this.sel;
+    for (;;) {
+      const n = i + d;
+      if (n < 0 || n >= items.length) return false;
+      i = n;
+      if (!items[i].info) break;
+    }
+    this.setSel(i);
+    if (this.opts.onMove) this.opts.onMove(items[i]);
+    return true;
+  }
+
+  center() {
+    const it = this.cur[this.sel];
+    if (it && !it.info && it.onSelect) it.onSelect(it, this);
+  }
+  centerLong() {
+    const it = this.cur[this.sel];
+    if (it && !it.info && it.onLong) it.onLong(it, this);
+  }
+
+  bindPointer() {
+    let timer = 0;
+    let start = null;
+    let longFired = false;
+    this.list.addEventListener('pointerdown', (e) => {
+      const li = e.target.closest('li.row');
+      if (!li || li.classList.contains('info')) return;
+      start = { x: e.clientX, y: e.clientY, i: +li.dataset.i };
+      longFired = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (held || !start) return;
+        longFired = true;
+        this.setSel(start.i, false);
+        this.centerLong();
+      }, 600);
+    });
+    const cancel = () => { clearTimeout(timer); start = null; };
+    this.list.addEventListener('pointermove', (e) => {
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel();
+    });
+    this.list.addEventListener('pointerup', () => clearTimeout(timer));
+    this.list.addEventListener('pointercancel', cancel);
+    this.list.addEventListener('scroll', cancel, { passive: true });
+    this.list.addEventListener('click', (e) => {
+      if (longFired) { longFired = false; return; }
+      const li = e.target.closest('li.row');
+      if (!li || li.classList.contains('info')) return;
+      if (held) { pokeLocked(); return; }
+      sound.unlock();
+      this.setSel(+li.dataset.i, false);
+      this.center();
+    });
+    this.list.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  onPlayer(kind) { if (kind === 'track' && this.side) this.updateSide(); }
+}
+
+function info(label, sub) { return { label, sub, info: true }; }
+function section(label) { return { label, info: true, section: true, key: `__sec_${label}` }; }
+
+/* ---------------- Song lists ---------------- */
+function songItems(tracks, { sub = 'artist', playlistId = null, numbered = false } = {}) {
+  const ids = tracks.map((t) => t.id);
+  const items = [];
+  if (tracks.length > 1) {
+    items.push({ key: '__shuffle', label: 'Shuffle', detail: '⤨', onSelect: () => { player.playList(ids, null, { shuffle: 'songs' }); push(new NowPlayingView()); } });
+  }
+  tracks.forEach((t, i) => {
+    items.push({
+      key: `${t.id}:${i}`,
+      label: numbered && t.track ? `${t.track}. ${t.title}` : t.title,
+      sub: sub === 'artist' ? t.artist : sub === 'artist-album' ? `${t.artist} — ${t.album}` : (sub === 'none' ? '' : sub),
+      detail: t.duration ? fmtTime(t.duration) : '',
+      onSelect: () => { player.playList(ids, i); push(new NowPlayingView()); },
+      onLong: () => push(songOptions(t, { playlistId, index: i }))
+    });
+  });
+  return items;
+}
+
+function emptyLibraryItems() {
+  return [
+    info('No songs yet', 'Add music from your phone or computer'),
+    { label: 'Add Music…', arrow: true, onSelect: () => openFilePicker() }
+  ];
+}
+
+function songsView(title, getTracks, opts = {}) {
+  return new ListView(title, () => {
+    const tracks = getTracks();
+    if (!lib.count()) return emptyLibraryItems();
+    if (!tracks.length) return [info(opts.empty || 'Nothing here yet')];
+    return songItems(tracks, opts);
+  });
+}
+
+function songOptions(t, { playlistId, index } = {}) {
+  const items = [
+    { label: 'Play Next', onSelect: () => { player.playNext([t.id]); toast('Plays next'); pop(); } },
+    { label: 'Add to Quick Mix', onSelect: async () => { await lib.addToPlaylist(lib.QUICK_MIX, [t.id]); toast('Added to Quick Mix'); pop(); } },
+    { label: 'Add to Playlist…', arrow: true, onSelect: () => push(choosePlaylist([t.id])) }
+  ];
+  if (playlistId) {
+    items.push({ label: playlistId === lib.QUICK_MIX ? 'Remove from Quick Mix' : 'Remove from Playlist', onSelect: async () => { await lib.removeFromPlaylist(playlistId, index); toast('Removed'); pop(); } });
+  }
+  items.push(
+    { label: `Go to Album`, sub: t.album, arrow: true, onSelect: () => push(albumView(lib.albumKey(t))) },
+    { label: `Go to Artist`, sub: t.artist, arrow: true, onSelect: () => push(artistView(t.artist)) },
+    { label: 'Song Info', arrow: true, onSelect: () => push(songInfoView(t)) },
+    { label: 'Remove from Library…', danger: true, arrow: true, onSelect: () => push(confirmView(`Remove “${t.title}” from this device?`, 'Remove', async () => { await lib.removeTrack(t.id); player.pruneMissing(); toast('Song removed'); pop(); pop(); })) }
+  );
+  return new ListView('Options', items);
+}
+
+function songInfoView(t) {
+  const rows = [
+    ['Title', t.title], ['Artist', t.artist], ['Album', t.album], ['Genre', t.genre], ['Year', t.year || '—'],
+    ['Track', t.track || '—'], ['Length', fmtTime(t.duration)], ['Plays', t.plays || 0], ['File', t.fileName],
+    ['Size', `${(t.size / 1048576).toFixed(1)} MB`]
+  ];
+  return new ListView('Song Info', rows.map(([k, v]) => ({ label: k, detail: v, info: false, key: k })));
+}
+
+function choosePlaylist(ids) {
+  return new ListView('Add to…', () => [
+    { label: 'New Playlist…', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'My Mix', ok: 'Create' }, async (name) => { await lib.createPlaylist(name, ids); toast('Playlist created'); pop(); pop(); }) },
+    { label: 'Quick Mix', onSelect: async () => { await lib.addToPlaylist(lib.QUICK_MIX, ids); toast('Added to Quick Mix'); pop(); pop(); } },
+    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, onSelect: async () => { await lib.addToPlaylist(p.id, ids); toast(`Added to ${p.name}`); pop(); pop(); } }))
+  ]);
+}
+
+function confirmView(question, yes, onYes) {
+  return new ListView('Are you sure?', [
+    info(question),
+    { label: 'Cancel', onSelect: () => pop() },
+    { label: yes, danger: true, onSelect: onYes }
+  ], { sel: 1 });
+}
+
+/* ---------------- Music menus ---------------- */
+function albumView(key) {
+  const a = lib.album(key);
+  const title = a ? a.name : 'Album';
+  return new ListView(title, () => {
+    const al = lib.album(key);
+    if (!al) return [info('This album is gone')];
+    const header = { label: al.name, sub: `${al.artist}${al.year ? ' · ' + al.year : ''}`, art: artBox(al.artId, al.name), info: true, key: '__head' };
+    return [header, ...songItems(al.tracks, { sub: 'none', numbered: true })];
+  });
+}
+
+function albumsList(getAlbums, title = 'Albums') {
+  return new ListView(title, () => {
+    if (!lib.count()) return emptyLibraryItems();
+    const albums = getAlbums();
+    return albums.map((a) => ({ key: a.key, label: a.name, sub: a.artist, art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)) }));
+  });
+}
+
+function artistView(name) {
+  return new ListView(name, () => {
+    const albums = lib.artistAlbums(name);
+    if (!albums.length) return [info('No songs by this artist')];
+    return [
+      { key: '__all', label: 'All Songs', detail: lib.artistTracks(name).length, arrow: true, onSelect: () => push(songsView(name, () => lib.artistTracks(name), { sub: 'none' })) },
+      ...albums.map((a) => ({ key: a.key, label: a.name, sub: a.year || '', art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)) }))
+    ];
+  });
+}
+
+function playlistView(id) {
+  const p = lib.playlist(id);
+  return new ListView(p ? p.name : 'Playlist', () => {
+    const pl = lib.playlist(id);
+    if (!pl) return [info('Playlist deleted')];
+    const tracks = lib.playlistTracks(id);
+    const items = tracks.length ? songItems(tracks, { playlistId: id }) : [info(id === lib.QUICK_MIX ? 'Quick Mix is empty' : 'No songs yet', 'Hold the center button on any song to add it')];
+    if (tracks.length) {
+      if (id === lib.QUICK_MIX) {
+        items.push({ key: '__save', label: 'Save as Playlist…', arrow: true, onSelect: () => ask({ title: 'Save Quick Mix', label: 'Playlist name', placeholder: 'My Mix', ok: 'Save' }, async (name) => { await lib.createPlaylist(name, pl.trackIds); await lib.clearPlaylist(lib.QUICK_MIX); toast('Saved'); }) });
+        items.push({ key: '__clear', label: 'Clear Quick Mix…', danger: true, arrow: true, onSelect: () => push(confirmView('Empty the Quick Mix?', 'Clear', async () => { await lib.clearPlaylist(lib.QUICK_MIX); pop(); })) });
+      }
+    }
+    if (id !== lib.QUICK_MIX) {
+      items.push({ key: '__rename', label: 'Rename…', arrow: true, onSelect: () => ask({ title: 'Rename Playlist', label: 'Name', value: pl.name, ok: 'Save' }, async (name) => { pl.name = name.trim() || pl.name; await lib.addToPlaylist(id, []); top().title = pl.name; setTitle(pl.name); }) });
+      items.push({ key: '__del', label: 'Delete Playlist…', danger: true, arrow: true, onSelect: () => push(confirmView(`Delete “${pl.name}”? Songs stay in your library.`, 'Delete', async () => { await lib.deletePlaylist(id); pop(); pop(); })) });
+    }
+    return items;
+  });
+}
+
+function playlistsView() {
+  return new ListView('Playlists', () => [
+    { key: lib.QUICK_MIX, label: 'Quick Mix', detail: lib.playlist(lib.QUICK_MIX)?.trackIds.length || '', arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
+    { key: '__recent', label: 'Recently Added', arrow: true, onSelect: () => push(songsView('Recently Added', () => lib.recentlyAdded(), { empty: 'No songs yet' })) },
+    { key: '__most', label: 'Most Played', arrow: true, onSelect: () => push(songsView('Most Played', () => lib.mostPlayed(), { empty: 'Play some songs first' })) },
+    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, arrow: true, onSelect: () => push(playlistView(p.id)) })),
+    { key: '__new', label: 'New Playlist…', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'Road Trip', ok: 'Create' }, async (name) => { const p = await lib.createPlaylist(name); push(playlistView(p.id)); toast('Hold center on songs to add them'); }) }
+  ]);
+}
+
+function musicView() {
+  return new ListView('Music', () => [
+    { label: 'Quick Mix', arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
+    { label: 'Playlists', arrow: true, onSelect: () => push(playlistsView()) },
+    { label: 'Artists', arrow: true, onSelect: () => push(new ListView('Artists', () => (lib.count() ? lib.artists().map((a) => ({ key: a.name, label: a.name, detail: a.count, arrow: true, onSelect: () => push(artistView(a.name)) })) : emptyLibraryItems()))) },
+    { label: 'Albums', arrow: true, onSelect: () => push(albumsList(() => lib.albums())) },
+    { label: 'Songs', arrow: true, onSelect: () => push(songsView('Songs', () => lib.allTracks())) },
+    { label: 'Genres', arrow: true, onSelect: () => push(new ListView('Genres', () => (lib.count() ? lib.genres().map((g) => ({ key: g.name, label: g.name, detail: g.count, arrow: true, onSelect: () => push(songsView(g.name, () => lib.genreTracks(g.name))) })) : emptyLibraryItems()))) },
+    { label: 'Album Shelf', arrow: true, onSelect: () => push(new ShelfView()) },
+    { label: 'Search…', arrow: true, onSelect: () => ask({ title: 'Search Your Music', label: 'Song, artist or album', placeholder: 'Type to search', ok: 'Search', type: 'search' }, (q) => push(songsView(`“${q}”`, () => lib.search(q), { sub: 'artist-album', empty: 'No matches' }))) }
+  ]);
+}
+
+/* ---------------- Now Playing ---------------- */
+class NowPlayingView extends View {
+  constructor() {
+    super('Now Playing');
+    this.el.classList.add('np');
+    this.count = h('div', { class: 'np-count' });
+    this.artWrap = h('div', { class: 'np-art' });
+    this.tTitle = h('div', { class: 'np-title' });
+    this.tArtist = h('div', { class: 'np-artist' });
+    this.tAlbum = h('div', { class: 'np-album' });
+    this.badges = h('div', { class: 'np-badges' });
+    this.fill = h('div', { class: 'bar-fill' });
+    this.knob = h('div', { class: 'bar-knob' });
+    this.bar = h('div', { class: 'bar' }, this.fill, this.knob);
+    this.el1 = h('span', { class: 'np-t' });
+    this.el2 = h('span', { class: 'np-t' });
+    this.mode = 'normal'; // normal | scrub | volume
+    this.volFill = h('div', { class: 'bar-fill' });
+    this.volRow = h('div', { class: 'np-vol', hidden: true }, icon('speaker'), h('div', { class: 'bar' }, this.volFill), icon('speakerLoud'));
+    this.timeRow = h('div', { class: 'np-time' }, this.el1, this.bar, this.el2);
+    this.empty = h('div', { class: 'np-empty', hidden: true }, icon('note'), h('p', { text: 'Nothing playing' }), h('p', { class: 'hint', text: 'Pick a song from Music' }));
+    this.main = h('div', { class: 'np-main' }, this.artWrap, h('div', { class: 'np-info' }, this.tTitle, this.tArtist, this.tAlbum, this.badges));
+    this.el.append(this.count, this.main, this.timeRow, this.volRow, this.empty);
+    this.bar.addEventListener('pointerdown', (e) => this.barSeek(e));
+    this.renderTrack();
+  }
+
+  barSeek(e) {
+    if (held) return pokeLocked();
+    const r = this.bar.getBoundingClientRect();
+    const { d } = player.time();
+    player.seek(((e.clientX - r.left) / r.width) * d);
+  }
+
+  renderTrack() {
+    const c = player.state.current;
+    const has = !!c;
+    this.main.hidden = !has;
+    this.timeRow.hidden = !has;
+    this.count.hidden = !has;
+    this.empty.hidden = has;
+    if (!c) return;
+    const n = player.state.order.length;
+    this.count.textContent = `${player.state.pos + 1} of ${n}`;
+    this.tTitle.textContent = c.title;
+    this.tArtist.textContent = c.artist;
+    this.tAlbum.textContent = c.kind === 'preview' ? `${c.album} · 30-sec preview` : c.album;
+    this.artWrap.replaceChildren(c.kind !== 'local' ? urlArt(c.artUrl, c.album) : artBox(c.artId, c.album));
+    this.renderBadges();
+    this.renderTime();
+  }
+
+  renderBadges() {
+    const s = player.state;
+    const b = [];
+    if (s.shuffle !== 'off') b.push(h('span', { class: 'badge', title: 'Shuffle' }, icon('shuffle'), s.shuffle === 'albums' ? 'Albums' : ''));
+    if (s.repeat !== 'off') b.push(h('span', { class: 'badge', title: 'Repeat' }, icon('repeat'), s.repeat === 'one' ? '1' : ''));
+    this.badges.replaceChildren(...b);
+  }
+
+  renderTime() {
+    const { t, d } = player.time();
+    const pct = d ? Math.min(100, (t / d) * 100) : 0;
+    this.fill.style.width = `${pct}%`;
+    this.knob.style.left = `${pct}%`;
+    this.el1.textContent = fmtTime(t);
+    this.el2.textContent = d ? `-${fmtTime(d - t)}` : '--:--';
+  }
+
+  setMode(m) {
+    this.mode = m;
+    this.el.classList.toggle('scrubbing', m === 'scrub');
+    this.volRow.hidden = m !== 'volume';
+    this.timeRow.hidden = !player.state.current || m === 'volume';
+    clearTimeout(this.modeTimer);
+    if (m !== 'normal') this.modeTimer = setTimeout(() => this.setMode('normal'), 2500);
+    if (m === 'volume') this.volFill.style.width = `${Math.round(player.el.volume * 100)}%`;
+  }
+
+  tick(d) {
+    if (!player.state.current) return false;
+    if (this.mode === 'scrub' || (!player.volumeSupported && this.mode !== 'volume')) {
+      if (this.mode !== 'scrub') this.setMode('scrub');
+      const { t } = player.time();
+      player.seek(t + d * 5);
+      this.setMode('scrub');
+      return true;
+    }
+    player.setVolume(player.el.volume + d * 0.05);
+    this.setMode('volume');
+    return true;
+  }
+
+  center() {
+    if (!player.state.current) return;
+    this.setMode(this.mode === 'scrub' ? 'normal' : 'scrub');
+    if (this.mode === 'scrub') toast('Spin to move through the song', 1200);
+  }
+
+  centerLong() {
+    const c = player.state.current;
+    if (c?.kind === 'local') { const t = lib.track(c.id); if (t) push(songOptions(t)); }
+    else if (c?.kind === 'preview') push(previewOptions(c));
+  }
+
+  mount() {
+    this.renderTrack();
+    if (!player.volumeSupported && !NowPlayingView.hinted) {
+      NowPlayingView.hinted = true;
+      setTimeout(() => toast('Use your phone’s buttons for volume', 2200), 400);
+    }
+  }
+  unmount() { clearTimeout(this.modeTimer); this.setMode('normal'); }
+
+  onPlayer(kind) {
+    if (kind === 'time') this.renderTime();
+    else if (kind === 'mode') this.renderBadges();
+    else if (kind === 'track' || kind === 'queue') this.renderTrack();
+  }
+}
+
+/* ---------------- Album Shelf (3D cover browser) ---------------- */
+class ShelfView extends View {
+  constructor() {
+    super('Album Shelf');
+    this.el.classList.add('shelf');
+    this.stage = h('div', { class: 'shelf-stage' });
+    this.cap1 = h('div', { class: 'shelf-title' });
+    this.cap2 = h('div', { class: 'shelf-artist' });
+    this.el.append(this.stage, h('div', { class: 'shelf-cap' }, this.cap1, this.cap2));
+    this.index = 0;
+    this.covers = new Map();
+    this.load();
+    let sx = null;
+    this.stage.addEventListener('pointerdown', (e) => { sx = e.clientX; });
+    this.stage.addEventListener('pointerup', (e) => {
+      if (sx == null || held) return;
+      const dx = e.clientX - sx;
+      sx = null;
+      if (Math.abs(dx) > 24) this.tick(dx < 0 ? 1 : -1, true);
+      else {
+        const cov = e.target.closest('.cover');
+        if (!cov) return;
+        const i = +cov.dataset.i;
+        if (i === this.index) this.center(); else { this.index = i; this.layout(); }
+      }
+    });
+  }
+  load() {
+    this.albums = lib.albums();
+    this.index = Math.min(this.index, Math.max(0, this.albums.length - 1));
+    this.stage.replaceChildren();
+    this.covers.clear();
+    this.layout();
+  }
+  refresh() { this.load(); }
+  layout() {
+    const a = this.albums;
+    if (!a.length) {
+      this.cap1.textContent = 'No albums yet';
+      this.cap2.textContent = 'Add music to fill your shelf';
+      return;
+    }
+    const lo = Math.max(0, this.index - 5);
+    const hi = Math.min(a.length - 1, this.index + 5);
+    for (const [i, el] of this.covers) if (i < lo || i > hi) { el.remove(); this.covers.delete(i); }
+    for (let i = lo; i <= hi; i++) {
+      let el = this.covers.get(i);
+      if (!el) {
+        el = artBox(a[i].artId, a[i].name, 'cover');
+        el.dataset.i = String(i);
+        this.covers.set(i, el);
+        this.stage.append(el);
+      }
+      const k = i - this.index;
+      const sgn = Math.sign(k);
+      const x = k === 0 ? 0 : sgn * (38 + (Math.abs(k) - 1) * 13);
+      el.style.transform = k === 0 ? 'translate(-50%, -50%) translateZ(40px)' : `translate(-50%, -50%) translateX(${x}cqw) rotateY(${-sgn * 62}deg) scale(0.82)`;
+      el.style.zIndex = String(100 - Math.abs(k));
+      el.classList.toggle('front', k === 0);
+    }
+    this.cap1.textContent = a[this.index].name;
+    this.cap2.textContent = a[this.index].artist;
+  }
+  tick(d, fromSwipe) {
+    const n = Math.max(0, Math.min(this.albums.length - 1, this.index + d));
+    if (n === this.index) return false;
+    this.index = n;
+    this.layout();
+    if (fromSwipe) clickSound();
+    return true;
+  }
+  center() { const a = this.albums[this.index]; if (a) push(albumView(a.key)); }
+}
+
+/* ---------------- Apple Music ---------------- */
+function previewOptions(p) {
+  const items = [{ label: 'Play Preview', onSelect: () => { player.playList([p], 0); replaceTop(new NowPlayingView()); } }];
+  if (p.link) items.push({ label: 'Open in Apple Music', arrow: true, onSelect: () => window.open(p.link, '_blank', 'noopener') });
+  items.push(info(`${p.title} — ${p.artist}`, p.album));
+  return new ListView('Preview', items);
+}
+
+function runPreviewSearch(q) {
+  const view = new ListView(`“${q}”`, [info('Searching…')]);
+  push(view);
+  searchPreviews(q).then((results) => {
+    view.source = results.length ? results.map((p, i) => ({
+      key: `${p.url}`, label: p.title, sub: p.artist, art: urlArt(p.art, p.album, 'thumb'),
+      onSelect: () => { player.playList(results, i); push(new NowPlayingView()); },
+      onLong: () => push(previewOptions(p))
+    })) : [info('No previews found', 'Try another search')];
+    view.render();
+  }).catch(() => {
+    view.source = [info('Couldn’t reach previews', 'Check your internet connection')];
+    view.render();
+  });
+}
+
+function askPreviews() {
+  ask({ title: 'Free Song Previews', label: 'Song or artist', placeholder: 'Search any song', ok: 'Search', type: 'search', note: 'Plays free 30-second previews. No sign-in needed.' }, (q) => runPreviewSearch(q));
+}
+
+function appleSongItems(songs) {
+  return songs.map((s, i) => ({
+    key: `${s.id}:${i}`, label: s.title, sub: s.artist, detail: s.duration ? fmtTime(s.duration) : '',
+    art: urlArt(s.art, s.album, 'thumb'),
+    onSelect: () => { player.playList(songs, i); push(new NowPlayingView()); }
+  }));
+}
+
+/** A list that fills itself from Apple Music once the data arrives. */
+function asyncList(title, load, toItems) {
+  const view = new ListView(title, [info('Loading…')]);
+  load().then((data) => {
+    const items = toItems(data);
+    view.source = items.length ? items : [info('Nothing here yet')];
+    view.render();
+  }).catch((err) => {
+    console.warn(err);
+    view.source = [info('Couldn’t load from Apple Music', navigator.onLine ? 'Please try again' : 'You’re offline')];
+    view.render();
+  });
+  return view;
+}
+
+function collectionView(c) {
+  return asyncList(c.name, () => apple.tracksOf(c), (songs) => (songs.length ? [
+    ...(songs.length > 1 ? [{ key: '__shuffle', label: 'Shuffle', detail: '⤨', onSelect: () => { player.playList(songs, null, { shuffle: 'songs' }); push(new NowPlayingView()); } }] : []),
+    ...appleSongItems(songs)
+  ] : []));
+}
+
+function collectionItems(list) {
+  return list.filter((c) => /albums|playlists/.test(c.type)).map((c) => ({
+    key: c.id, label: c.name, sub: c.artist, art: urlArt(c.art, c.name, 'thumb'), arrow: true, onSelect: () => push(collectionView(c))
+  }));
+}
+
+function appleSearch(q) {
+  return asyncList(`“${q}”`, () => apple.search(q), (r) => [
+    ...(r.songs.length ? [section('Songs')] : []), ...appleSongItems(r.songs),
+    ...(r.albums.length ? [section('Albums')] : []), ...collectionItems(r.albums),
+    ...(r.playlists.length ? [section('Playlists')] : []), ...collectionItems(r.playlists)
+  ]);
+}
+
+async function appleSignIn() {
+  try {
+    const ok = await apple.signIn();
+    if (ok) { try { localStorage.setItem('pd.apple', '1'); } catch { /* ignore */ } }
+    toast(ok ? 'Signed in to Apple Music' : 'Sign-in cancelled');
+  } catch (err) {
+    console.warn(err);
+    toast('Couldn’t sign in to Apple Music', 2400);
+  }
+}
+
+/* ---------------- Apple Music: free embedded player ---------------- */
+class EmbedView extends View {
+  constructor(link) {
+    super(link.name || 'Apple Music');
+    this.link = link;
+    this.el.classList.add('embed-view');
+    this.frameWrap = h('div', { class: 'embed-wrap' });
+    this.el.append(this.frameWrap);
+  }
+  mount() {
+    if (this.frameWrap.firstChild) return;
+    player.pause();
+    // Apple's official embed code settings.
+    this.frameWrap.append(h('iframe', {
+      src: this.link.embed, title: 'Apple Music player', class: 'embed-frame',
+      allow: 'autoplay *; encrypted-media *; fullscreen *; clipboard-write',
+      sandbox: 'allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation',
+      referrerpolicy: 'strict-origin-when-cross-origin'
+    }));
+    if (!EmbedView.hinted) {
+      EmbedView.hinted = true;
+      setTimeout(() => toast('Use the buttons on screen · MENU to go back', 2600), 500);
+    }
+  }
+  button(zone) {
+    if (zone === 'menu') return false;
+    toast('Tap play on the screen for Apple Music', 1800);
+    return true;
+  }
+  centerLong() { push(embedOptions(this.link)); }
+  tick() { return false; }
+}
+
+function embedOptions(link) {
+  const saved = lib.links().find((l) => l.embed === link.embed);
+  return new ListView('Options', () => [
+    saved
+      ? { label: 'Remove from Saved', danger: true, onSelect: async () => { await lib.removeLink(saved.id); toast('Removed'); pop(); } }
+      : { label: 'Save to My Apple Music', onSelect: async () => { await lib.addLink(link); toast('Saved'); pop(); } },
+    { label: 'Open in Apple Music App', arrow: true, onSelect: () => window.open(link.url, '_blank', 'noopener') }
+  ]);
+}
+
+function openEmbed(link) { push(new EmbedView(link)); }
+
+function catalogSearch(q) {
+  const view = new ListView(`“${q}”`, [info('Searching…')]);
+  push(view);
+  searchCatalog(q).then((r) => {
+    const items = [];
+    if (r.songs.length) items.push(section('Songs'));
+    r.songs.forEach((s, i) => items.push({
+      key: `s${i}`, label: s.title, sub: s.artist, detail: s.duration ? fmtTime(s.duration) : '', art: urlArt(s.art, s.album, 'thumb'),
+      onSelect: () => openEmbed({ ...s.link, name: s.title, sub: s.artist, art: s.art }),
+      onLong: () => push(new ListView('Options', [
+        { label: 'Play in Apple Player', onSelect: () => replaceTop(new EmbedView({ ...s.link, name: s.title, sub: s.artist, art: s.art })) },
+        ...(s.preview ? [{ label: 'Play 30-sec Preview with Ring', onSelect: () => { player.playList([s.preview], 0); replaceTop(new NowPlayingView()); } }] : []),
+        { label: 'Save to My Apple Music', onSelect: async () => { await lib.addLink({ ...s.link, name: s.title, sub: s.artist, art: s.art }); toast('Saved'); pop(); } }
+      ]))
+    }));
+    if (r.albums.length) items.push(section('Albums'));
+    r.albums.forEach((a, i) => items.push({
+      key: `a${i}`, label: a.title, sub: [a.artist, a.year].filter(Boolean).join(' · '), art: urlArt(a.art, a.title, 'thumb'), arrow: true,
+      onSelect: () => openEmbed({ ...a.link, name: a.title, sub: a.artist, art: a.art }),
+      onLong: () => push(embedOptions({ ...a.link, name: a.title, sub: a.artist, art: a.art }))
+    }));
+    view.source = items.length ? items : [info('No matches', 'Try another search')];
+    view.render();
+  }).catch(() => {
+    view.source = [info('Couldn’t reach Apple Music', 'Check your internet connection')];
+    view.render();
+  });
+}
+
+function addAppleLink() {
+  ask({
+    title: 'Add from Apple Music', label: 'Paste a song, album or playlist link', placeholder: 'https://music.apple.com/…', ok: 'Add', type: 'url',
+    note: 'In the Apple Music app, tap ••• or Share → Copy Link on any song, album or playlist (including your own playlists), then paste it here.'
+  }, async (value) => {
+    const link = appleEmbed(value);
+    if (!link) { toast('That isn’t an Apple Music link', 2400); return; }
+    await lib.addLink({ ...link, name: link.name.replace(/\b\w/g, (c) => c.toUpperCase()), sub: link.kind[0].toUpperCase() + link.kind.slice(1) });
+    toast('Saved to My Apple Music');
+  });
+}
+
+function myAppleMusicView() {
+  return new ListView('My Apple Music', () => {
+    const saved = lib.links();
+    return [
+      { key: '__add', label: 'Add a Link…', sub: 'Your playlists, albums or songs', arrow: true, onSelect: addAppleLink },
+      ...saved.map((l) => ({
+        key: l.id, label: l.name, sub: l.sub || l.kind, art: l.art !== undefined ? urlArt(l.art, l.name, 'thumb') : undefined, arrow: true,
+        onSelect: () => openEmbed(l),
+        onLong: () => push(embedOptions(l))
+      })),
+      ...(saved.length ? [] : [info('Nothing saved yet', 'Hold the center button on a search result to save it')])
+    ];
+  });
+}
+
+function embedMenuItems() {
+  return [
+    { key: 'esearch', label: 'Search Apple Music…', arrow: true, onSelect: () => ask({ title: 'Search Apple Music', label: 'Song, artist or album', placeholder: 'Search', ok: 'Search', type: 'search' }, catalogSearch) },
+    { key: 'emine', label: 'My Apple Music', sub: 'Saved songs, albums & playlists', arrow: true, onSelect: () => push(myAppleMusicView()) },
+    info('Plays in Apple’s player.', 'Full songs when signed in to Apple Music; otherwise 30-second clips.')
+  ];
+}
+
+class AppleMusicView extends ListView {
+  constructor() {
+    super('Apple Music', () => {
+      const items = [];
+      if (!apple.isSetUp()) {
+        // No Apple developer account: use Apple's free embedded player instead.
+        items.push(...embedMenuItems());
+        items.push({ key: 'prev', label: 'Quick Previews…', sub: '30 seconds · works with the ring', arrow: true, onSelect: askPreviews });
+        return items;
+      } else if (!apple.isSignedIn()) {
+        items.push({ key: 'signin', label: 'Sign In to Apple Music', arrow: true, onSelect: appleSignIn });
+        items.push(info('Use your own Apple Music', 'subscription to play full songs here'));
+      } else {
+        items.push(
+          { key: 'search', label: 'Search Apple Music…', arrow: true, onSelect: () => ask({ title: 'Search Apple Music', label: 'Song, artist or album', placeholder: 'Search', ok: 'Search', type: 'search' }, (q) => push(appleSearch(q))) },
+          { key: 'pl', label: 'Your Playlists', arrow: true, onSelect: () => push(asyncList('Your Playlists', apple.libraryPlaylists, collectionItems)) },
+          { key: 'al', label: 'Your Albums', arrow: true, onSelect: () => push(asyncList('Your Albums', apple.libraryAlbums, collectionItems)) },
+          { key: 'so', label: 'Your Songs', arrow: true, onSelect: () => push(asyncList('Your Songs', apple.librarySongs, appleSongItems)) },
+          { key: 'rp', label: 'Recently Played', arrow: true, onSelect: () => push(asyncList('Recently Played', apple.recentlyPlayed, collectionItems)) },
+          { key: 'out', label: 'Sign Out', arrow: true, onSelect: () => push(confirmView('Sign out of Apple Music on this device?', 'Sign Out', async () => { await apple.signOut(); try { localStorage.removeItem('pd.apple'); } catch { /* ignore */ } pop(); })) }
+        );
+      }
+      items.push({ key: 'prev', label: 'Free Song Previews…', sub: '30 seconds · no sign-in', arrow: true, onSelect: askPreviews });
+      return items;
+    });
+  }
+  mount() {
+    // Load Apple's player early so the sign-in window opens right away when tapped.
+    if (apple.isSetUp()) apple.load().then(() => this.render()).catch(() => {});
+  }
+}
+
+/* ---------------- Color & style ---------------- */
+function applyCurrentSkin() { skins.applySkin(device, settings.theme, settings.custom); }
+
+function colorView() {
+  return new ListView('Color & Style', () => [
+    { key: 'candy', label: 'Candy Colors', sub: 'See-through plastic', arrow: true, onSelect: () => push(skinList('Candy Colors', skins.CANDY)) },
+    { key: 'retro', label: 'Retro Vibes', sub: 'Chrome, neon, wood & more', arrow: true, onSelect: () => push(skinList('Retro Vibes', skins.RETRO)) },
+    { key: 'custom', label: 'Custom Color…', sub: 'Pick any color', arrow: true, onSelect: openCustomColor },
+    info(`Now using: ${skins.nameOf(settings.theme)}`)
+  ]);
+}
+
+function skinList(title, list) {
+  const v = new ListView(title, () => list.map((s) => ({
+    key: s.id, label: s.name, sub: s.sub, check: settings.theme === s.id,
+    onSelect: (_, view) => { settings.theme = s.id; saveSettings(); applyCurrentSkin(); view.render(); toast(`${s.name} is on`); }
+  })), {
+    sel: Math.max(0, list.findIndex((s) => s.id === settings.theme)),
+    // Spinning through the list previews each style; leaving without choosing puts yours back.
+    onMove: (it) => skins.applySkin(device, it.key, settings.custom)
+  });
+  v.unmount = () => applyCurrentSkin();
+  return v;
+}
+
+const SWATCHES = ['#ff5fa8', '#ff3b30', '#ff9500', '#ffd60a', '#34c759', '#00c7be', '#30b0ff', '#5856d6', '#af52de', '#8e8e93', '#1c1c1e', '#f2f2f7'];
+
+function openCustomColor() {
+  const c = { ...skins.DEFAULT_CUSTOM, ...(settings.custom || {}) };
+  const body = h('input', { type: 'color', class: 'swatch-input', value: c.body, 'aria-label': 'Body color' });
+  const acc = h('input', { type: 'color', class: 'swatch-input', value: c.accent, 'aria-label': 'Highlight color' });
+  const clear = h('input', { type: 'range', class: 'slider', min: '0', max: '90', step: '1', value: String(c.clear), 'aria-label': 'See-through amount' });
+  const current = () => ({ body: body.value, accent: acc.value, clear: Number(clear.value) });
+  const preview = () => skins.applySkin(device, 'custom', current());
+  [body, acc, clear].forEach((i) => i.addEventListener('input', preview));
+  const chips = (input) => h('div', { class: 'chips' }, ...SWATCHES.map((col) => {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-label': `Use ${col}` });
+    b.style.setProperty('--chip', col);
+    b.addEventListener('click', () => { input.value = col; preview(); });
+    return b;
+  }));
+  let saved = false;
+  const save = h('button', { type: 'button', class: 'btn', text: 'Use This Color' });
+  save.addEventListener('click', () => {
+    settings.custom = current();
+    settings.theme = 'custom';
+    saveSettings();
+    saved = true;
+    closeSheet();
+    toast('Custom color is on');
+    top().refresh();
+  });
+  openSheet('Custom Color', [
+    h('div', { class: 'pick' }, h('span', { class: 'pick-label', text: 'Body' }), body), chips(body),
+    h('div', { class: 'pick' }, h('span', { class: 'pick-label', text: 'Highlight' }), acc), chips(acc),
+    h('label', { class: 'pick' }, h('span', { class: 'pick-label', text: 'See-through' }), clear),
+    save
+  ], () => { if (!saved) applyCurrentSkin(); }, { light: true });
+  preview();
+}
+
+/* ---------------- Sheet (text entry & embeds) ---------------- */
+let sheetClose = null;
+function openSheet(title, content, onClose, { light = false } = {}) {
+  $('sheet').classList.toggle('light', light);
+  $('sheet-title').textContent = title;
+  $('sheet-body').replaceChildren(...content);
+  $('sheet').hidden = false;
+  sheetClose = onClose || null;
+}
+function closeSheet() {
+  $('sheet').hidden = true;
+  $('sheet-body').replaceChildren();
+  const fn = sheetClose;
+  sheetClose = null;
+  if (fn) fn();
+}
+$('sheet-close').addEventListener('click', closeSheet);
+$('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) { e.stopImmediatePropagation(); closeSheet(); } }, true);
+
+function ask(opts, onOk) {
+  const input = h('input', { class: 'field', type: opts.type || 'text', placeholder: opts.placeholder || '', 'aria-label': opts.label, autocomplete: 'off', autocapitalize: opts.type === 'url' ? 'off' : 'sentences', spellcheck: 'false', enterkeyhint: 'done' });
+  if (opts.value) input.value = opts.value;
+  const extra = opts.extra ? h('input', { class: 'field', type: 'text', placeholder: opts.extra.placeholder || '', 'aria-label': opts.extra.label, autocomplete: 'off' }) : null;
+  const submit = (e) => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!v) { input.focus(); return; }
+    closeSheet();
+    onOk(v, extra ? extra.value : undefined);
+  };
+  const form = h('form', { class: 'ask', novalidate: true },
+    h('label', { class: 'ask-label' }, opts.label, input),
+    extra ? h('label', { class: 'ask-label' }, opts.extra.label, extra) : null,
+    opts.note ? h('p', { class: 'sheet-note', text: opts.note }) : null,
+    h('button', { class: 'btn', type: 'submit', text: opts.ok || 'OK' }));
+  form.addEventListener('submit', submit);
+  openSheet(opts.title, [form]);
+  setTimeout(() => input.focus(), 50);
+}
+
+/* ---------------- Add music ---------------- */
+const folderInput = $('folder-input');
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const canPickFolder = !isIOS && 'webkitdirectory' in folderInput;
+function openFolderPicker() {
+  folderInput.value = '';
+  folderInput.click();
+}
+folderInput.addEventListener('change', () => { if (folderInput.files?.length) runImport(folderInput.files); });
+
+function openFilePicker() {
+  fileInput.value = '';
+  fileInput.click();
+}
+fileInput.addEventListener('change', () => { if (fileInput.files?.length) runImport(fileInput.files); });
+
+class ImportView extends View {
+  constructor() {
+    super('Adding Music');
+    this.el.classList.add('import');
+    this.msg = h('div', { class: 'imp-msg', text: 'Reading your songs…' });
+    this.fill = h('div', { class: 'bar-fill' });
+    this.file = h('div', { class: 'imp-file' });
+    this.done = false;
+    this.el.append(icon('note', 'imp-icon'), this.msg, h('div', { class: 'bar' }, this.fill), this.file);
+  }
+  progress({ done, total, current }) {
+    this.msg.textContent = `Adding ${Math.min(done + 1, total)} of ${total}…`;
+    this.fill.style.width = `${total ? (done / total) * 100 : 0}%`;
+    this.file.textContent = current;
+  }
+  finish(r) {
+    this.done = true;
+    this.fill.style.width = '100%';
+    const bits = [`Added ${r.added} song${r.added === 1 ? '' : 's'}`];
+    if (r.skipped) bits.push(`${r.skipped} already here`);
+    if (r.unsupported) bits.push(`${r.unsupported} can’t play in this browser`);
+    if (r.ignored) bits.push(`${r.ignored} not music`);
+    this.msg.textContent = bits.join(' · ');
+    this.file.textContent = 'Press the center button to continue';
+  }
+  fail(err) {
+    this.done = true;
+    this.msg.textContent = 'Something went wrong while saving.';
+    this.file.textContent = /quota/i.test(String(err)) ? 'Your device is out of space for this site.' : 'Please try again.';
+  }
+  center() { if (this.done) { pop(); if (lib.count()) push(musicView()); } }
+  button(z) { if (z === 'menu' && !this.done) return true; return false; }
+}
+
+let importing = false;
+async function runImport(files) {
+  if (importing) return;
+  importing = true;
+  sound.unlock();
+  const v = push(new ImportView());
+  try {
+    const r = await lib.importFiles(files, (p) => v.progress(p));
+    v.finish(r);
+  } catch (err) {
+    console.error(err);
+    v.fail(err);
+  } finally {
+    importing = false;
+  }
+}
+
+// Drag and drop on computers
+window.addEventListener('dragover', (e) => { e.preventDefault(); device.classList.add('drop'); });
+window.addEventListener('dragleave', (e) => { if (e.target === document.documentElement || !e.relatedTarget) device.classList.remove('drop'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  device.classList.remove('drop');
+  if (e.dataTransfer?.files?.length) runImport(e.dataTransfer.files);
+});
+
+/* ---------------- Extras: clock, alarm, stopwatch, game ---------------- */
+function fmtAlarm(a) {
+  const d = new Date();
+  d.setHours(a.h, a.m, 0, 0);
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+class ClockView extends View {
+  constructor() {
+    super('Clock');
+    this.el.classList.add('clock');
+    this.time = h('div', { class: 'clk-time' });
+    this.date = h('div', { class: 'clk-date' });
+    this.alarm = h('div', { class: 'clk-alarm' });
+    this.el.append(this.time, this.date, this.alarm, h('div', { class: 'hint', text: 'Press center to set the alarm' }));
+    this.update();
+  }
+  update() {
+    const d = new Date();
+    this.time.textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    this.date.textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    this.alarm.textContent = settings.alarm.on ? `⏰ Alarm ${fmtAlarm(settings.alarm)}` : 'Alarm off';
+  }
+  mount() { this.update(); this.timer = setInterval(() => this.update(), 1000); }
+  unmount() { clearInterval(this.timer); }
+  center() { push(alarmView()); }
+}
+
+function alarmView() {
+  return new ListView('Alarm', () => [
+    { key: 'on', label: 'Alarm', detail: settings.alarm.on ? 'On' : 'Off', onSelect: (_, v) => { settings.alarm.on = !settings.alarm.on; saveSettings(); v.render(); } },
+    { key: 'time', label: 'Time', detail: fmtAlarm(settings.alarm), arrow: true, onSelect: () => push(new TimeSetView()) },
+    { key: 'sound', label: 'Wake Up To', detail: settings.alarm.sound === 'music' ? 'Shuffle Music' : 'Chime', onSelect: (_, v) => { settings.alarm.sound = settings.alarm.sound === 'music' ? 'chime' : 'music'; saveSettings(); v.render(); } },
+    info('Keep PocketMP3 open', 'Alarms only ring while the app is open')
+  ]);
+}
+
+class TimeSetView extends View {
+  constructor() {
+    super('Set Time');
+    this.el.classList.add('timeset');
+    this.mins = settings.alarm.h * 60 + settings.alarm.m;
+    this.display = h('div', { class: 'clk-time' });
+    this.el.append(this.display, h('div', { class: 'hint', text: 'Spin to change · Center to save' }));
+    this.render();
+  }
+  render() { this.display.textContent = fmtAlarm({ h: Math.floor(this.mins / 60), m: this.mins % 60 }); }
+  tick(d) { this.mins = (this.mins + d * 5 + 1440) % 1440; this.render(); return true; }
+  button(z) {
+    if (z === 'next' || z === 'prev') { this.mins = (this.mins + (z === 'next' ? 60 : -60) + 1440) % 1440; this.render(); return true; }
+    return false;
+  }
+  center() {
+    settings.alarm.h = Math.floor(this.mins / 60);
+    settings.alarm.m = this.mins % 60;
+    settings.alarm.on = true;
+    saveSettings();
+    toast(`Alarm set for ${fmtAlarm(settings.alarm)}`);
+    pop();
+  }
+}
+
+class AlarmRingView extends View {
+  constructor() {
+    super('Alarm');
+    this.el.classList.add('clock', 'ringing');
+    this.el.append(h('div', { class: 'clk-time', text: fmtAlarm(settings.alarm) }), h('div', { class: 'clk-date', text: 'Wake up!' }), h('div', { class: 'hint', text: 'Press center to stop' }));
+  }
+  mount() {
+    if (settings.alarm.sound === 'music' && lib.count()) {
+      player.playList(lib.allTracks().map((t) => t.id), null, { shuffle: 'songs' });
+    } else {
+      sound.chime();
+      this.timer = setInterval(() => sound.chime(), 4000);
+      this.stopTimer = setTimeout(() => clearInterval(this.timer), 120000);
+    }
+  }
+  unmount() { clearInterval(this.timer); clearTimeout(this.stopTimer); }
+  center() { pop(); }
+}
+
+let lastAlarmKey = '';
+setInterval(() => {
+  if (!settings.alarm.on) return;
+  const d = new Date();
+  const key = `${d.toDateString()} ${d.getHours()}:${d.getMinutes()}`;
+  if (d.getHours() === settings.alarm.h && d.getMinutes() === settings.alarm.m && key !== lastAlarmKey) {
+    lastAlarmKey = key;
+    if (held) setHold(false);
+    push(new AlarmRingView());
+  }
+}, 1000);
+
+class StopwatchView extends View {
+  constructor() {
+    super('Stopwatch');
+    this.el.classList.add('clock', 'stopwatch');
+    this.display = h('div', { class: 'clk-time mono' });
+    this.laps = h('ol', { class: 'laps' });
+    this.el.append(this.display, this.laps, h('div', { class: 'hint', text: 'Center: start/stop · ⏭ lap · Hold center: reset' }));
+    const saved = readJson('pd.stopwatch');
+    this.acc = saved.acc || 0;
+    this.started = saved.started || 0;
+    this.lapTimes = saved.laps || [];
+    this.render();
+  }
+  elapsed() { return this.acc + (this.started ? Date.now() - this.started : 0); }
+  fmt(ms) {
+    const cs = Math.floor(ms / 10) % 100;
+    const s = Math.floor(ms / 1000);
+    return `${fmtTime(s)}.${String(cs).padStart(2, '0')}`;
+  }
+  render() {
+    this.display.textContent = this.fmt(this.elapsed());
+    this.laps.replaceChildren(...this.lapTimes.map((l, i) => h('li', {}, h('span', { text: `Lap ${i + 1}` }), h('span', { text: this.fmt(l) }))).reverse());
+  }
+  persist() { try { localStorage.setItem('pd.stopwatch', JSON.stringify({ acc: this.acc, started: this.started, laps: this.lapTimes })); } catch { /* ignore */ } }
+  mount() { this.timer = setInterval(() => this.display.textContent = this.fmt(this.elapsed()), 50); }
+  unmount() { clearInterval(this.timer); }
+  center() {
+    if (this.started) { this.acc += Date.now() - this.started; this.started = 0; } else this.started = Date.now();
+    this.persist();
+    this.render();
+  }
+  centerLong() { this.acc = 0; this.started = 0; this.lapTimes = []; this.persist(); this.render(); toast('Reset'); }
+  button(z) {
+    if (z === 'next') { if (this.started) { this.lapTimes.push(this.elapsed()); this.persist(); this.render(); } return true; }
+    return false;
+  }
+}
+
+class GameView extends View {
+  constructor() {
+    super('Note Catch');
+    this.el.classList.add('game');
+    this.canvas = h('canvas', { class: 'game-canvas', 'aria-label': 'Note Catch game' });
+    this.el.append(this.canvas);
+    this.game = new NoteCatch(this.canvas);
+    this.wantsAngle = true;
+    this.onResize = () => this.game.resize();
+  }
+  colors() {
+    const cs = getComputedStyle(device);
+    this.game.setColors({ fg: cs.getPropertyValue('--lcd-fg').trim() || '#222', accent: cs.getPropertyValue('--accent').trim() || '#a24cff', bg: cs.getPropertyValue('--lcd-bg').trim() || '#fff' });
+  }
+  mount() {
+    requestAnimationFrame(() => { this.game.resize(); this.colors(); });
+    window.addEventListener('resize', this.onResize);
+  }
+  unmount() { this.game.pause(); window.removeEventListener('resize', this.onResize); }
+  destroy() { this.game.stop(); }
+  angle(d) { this.game.rotate(d); }
+  tick(d) { this.game.rotate(d * 15); return true; }
+  center() { sound.unlock(); this.game.press(); }
+  button(z) {
+    if (z === 'next' || z === 'prev') { this.game.rotate(z === 'next' ? 30 : -30); return true; }
+    return false;
+  }
+}
+
+function extrasView() {
+  return new ListView('Extras', [
+    { label: 'Clock', arrow: true, onSelect: () => push(new ClockView()) },
+    { label: 'Alarm', arrow: true, onSelect: () => push(alarmView()) },
+    { label: 'Stopwatch', arrow: true, onSelect: () => push(new StopwatchView()) },
+    { label: 'Note Catch', sub: 'Game', arrow: true, onSelect: () => push(new GameView()) }
+  ]);
+}
+
+/* ---------------- Settings ---------------- */
+const SHUFFLE_NAMES = { off: 'Off', songs: 'Songs', albums: 'Albums' };
+const REPEAT_NAMES = { off: 'Off', one: 'One', all: 'All' };
+const cycle = (arr, v) => arr[(arr.indexOf(v) + 1) % arr.length];
+
+function settingsView() {
+  return new ListView('Settings', () => [
+    { key: 'shuffle', label: 'Shuffle', detail: SHUFFLE_NAMES[player.state.shuffle], onSelect: (_, v) => { player.setShuffle(cycle(['off', 'songs', 'albums'], player.state.shuffle)); v.render(); } },
+    { key: 'repeat', label: 'Repeat', detail: REPEAT_NAMES[player.state.repeat], onSelect: (_, v) => { player.setRepeat(cycle(['off', 'one', 'all'], player.state.repeat)); v.render(); } },
+    { key: 'theme', label: 'Color & Style', detail: skins.nameOf(settings.theme), arrow: true, onSelect: () => push(colorView()) },
+    { key: 'click', label: 'Ring Click Sound', detail: settings.click ? 'On' : 'Off', onSelect: (_, v) => { settings.click = !settings.click; saveSettings(); v.render(); } },
+    { key: 'add', label: 'Add Music…', arrow: true, onSelect: () => openFilePicker() },
+    ...(canPickFolder ? [{ key: 'folder', label: 'Add a Folder…', arrow: true, onSelect: () => openFolderPicker() }] : []),
+    { key: 'lib', label: 'Library & Storage', arrow: true, onSelect: () => push(storageView()) },
+    { key: 'help', label: 'How to Use', arrow: true, onSelect: () => push(helpView()) },
+    { key: 'about', label: 'About', arrow: true, onSelect: () => push(aboutView()) }
+  ]);
+}
+
+function storageView() {
+  const stats = { used: '', persisted: null };
+  const v = new ListView('Library & Storage', () => [
+    { key: 's', label: 'Songs', detail: lib.count(), info: false },
+    { key: 'a', label: 'Albums', detail: lib.albums().length },
+    { key: 'r', label: 'Artists', detail: lib.artists().length },
+    { key: 'u', label: 'Space Used', detail: stats.used || '…' },
+    { key: 'p', label: 'Kept Safe', detail: stats.persisted == null ? '…' : (stats.persisted ? 'Yes' : 'Not yet') },
+    info('Songs stay on this device only.', 'Nothing is uploaded anywhere.'),
+    { key: 'wipe', label: 'Remove All Songs…', danger: true, arrow: true, onSelect: () => push(confirmView('Remove every song and playlist from this device?', 'Remove All', async () => { await lib.wipe(); player.pruneMissing(); toast('Library cleared'); pop(); })) }
+  ]);
+  (async () => {
+    try {
+      const est = await navigator.storage?.estimate?.();
+      stats.used = est ? `${(est.usage / 1048576).toFixed(1)} MB` : 'Unknown';
+      stats.persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
+    } catch { stats.used = 'Unknown'; stats.persisted = false; }
+    v.render();
+  })();
+  return v;
+}
+
+function textView(title, paragraphs) {
+  const v = new View(title);
+  v.el.classList.add('text');
+  const box = h('div', { class: 'text-box', tabindex: '0' }, ...paragraphs.map((p) => (Array.isArray(p) ? h('h3', { text: p[0] }) : h('p', { text: p }))));
+  v.el.append(box);
+  v.tick = (d) => { box.scrollTop += d * 28; return true; };
+  return v;
+}
+
+function helpView() {
+  return textView('How to Use', [
+    ['The ring'],
+    'Slide your finger around the ring to scroll. Tap the middle button to choose. Tap MENU (top of the ring) to go back.',
+    'Bottom of the ring plays or pauses. Left and right skip songs.',
+    'Hold the middle button on a song for more options, like Play Next or Add to Quick Mix.',
+    'You can also tap items on the screen directly.',
+    ['Now Playing'],
+    'Spin the ring to change the volume (on iPhone, use the side buttons). Press the middle button, then spin, to move through the song.',
+    ['Hold switch'],
+    'Slide HOLD at the top to lock the controls so nothing gets pressed in your pocket.',
+    ['Adding music'],
+    'Choose Add Music and pick song files. On iPhone, files come from the Files app. Your songs are saved only on this device.',
+    'Works with MP3, M4A/AAC, Apple Lossless (ALAC), FLAC, WAV, AIFF, CAF and, on most phones, Opus and OGG. Old WMA files and songs with copy protection (DRM) can\u2019t play in browsers.',
+    ['Apple Music'],
+    'Sign in with your own Apple Music subscription to search and play full songs, your playlists and albums, all with the ring.',
+    ['Color & Style'],
+    'Settings \u2192 Color & Style has candy colors, retro looks and a custom color maker. Spin through a list to preview each look.',
+    ['Keyboard'],
+    'Arrow keys scroll and skip, Enter selects (hold for options), Esc goes back, Space plays or pauses, H toggles hold.'
+  ]);
+}
+
+function aboutView() {
+  return textView('About', [
+    ['PocketMP3'],
+    'A pocket music player for your own songs and Apple Music. Version 2.0.',
+    'Your own music files never leave your device. PocketMP3 has no accounts of its own and no tracking.',
+    'Apple Music playback uses Apple\u2019s official MusicKit and your own subscription. Free previews come from Apple\u2019s search service.',
+    'PocketMP3 is an independent project and is not affiliated with or endorsed by Apple.'
+  ]);
+}
+
+/* ---------------- Main menu ---------------- */
+function mainMenu() {
+  return new ListView('PocketMP3', () => {
+    const items = [{ key: 'music', label: 'Music', arrow: true, onSelect: () => push(musicView()) }];
+    if (player.state.current) items.push({ key: 'np', label: 'Now Playing', arrow: true, onSelect: () => push(new NowPlayingView()) });
+    items.push(
+      { key: 'shuf', label: 'Shuffle Songs', onSelect: () => {
+        if (!lib.count()) { toast('Add some music first'); return; }
+        player.playList(lib.allTracks().map((t) => t.id), null, { shuffle: 'songs' });
+        push(new NowPlayingView());
+      } },
+      { key: 'apple', label: 'Apple Music', arrow: true, onSelect: () => push(new AppleMusicView()) },
+      { key: 'extras', label: 'Extras', arrow: true, onSelect: () => push(extrasView()) },
+      { key: 'settings', label: 'Settings', arrow: true, onSelect: () => push(settingsView()) },
+      { key: 'add', label: 'Add Music…', arrow: true, onSelect: () => openFilePicker() }
+    );
+    return items;
+  }, { split: true });
+}
+
+/* ---------------- Input wiring ---------------- */
+function clickSound() { if (settings.click) sound.click(); }
+function pokeLocked() { toast('Hold is on — slide HOLD to unlock'); }
+
+function handleTick(d) {
+  const v = top();
+  if (v.tick(d) !== false) clickSound();
+}
+
+function handleButton(zone) {
+  sound.unlock();
+  const v = top();
+  if (v.button(zone)) return;
+  if (zone === 'menu') {
+    if (!pop() && player.state.current) push(new NowPlayingView());
+    return;
+  }
+  if (zone === 'play') { player.toggle(); return; }
+  if (zone === 'next') { player.next(); return; }
+  if (zone === 'prev') { player.prev(); }
+}
+
+attachWheel({
+  wheel: $('wheel'),
+  center: $('center'),
+  onTick: (d) => { if (!top().wantsAngle) handleTick(d); },
+  onAngle: (_a, d) => { const v = top(); if (v.wantsAngle) v.angle(d); },
+  onButton: handleButton,
+  onCenter: () => { sound.unlock(); clickSound(); top().center(); },
+  onCenterLong: () => top().centerLong(),
+  isLocked: () => held,
+  onLockedPoke: pokeLocked
+});
+
+attachKeys({
+  onTick: handleTick,
+  onButton: handleButton,
+  onCenter: () => { sound.unlock(); top().center(); },
+  onCenterLong: () => top().centerLong(),
+  onHold: () => setHold(!held),
+  enabled: () => $('sheet').hidden && !held || false
+});
+// Allow turning hold off from the keyboard even while held.
+window.addEventListener('keydown', (e) => { if (held && e.key === 'h' && $('sheet').hidden) setHold(false); else if (held && !e.metaKey && !e.ctrlKey && $('sheet').hidden && ['ArrowUp', 'ArrowDown', 'Enter', ' ', 'Escape'].includes(e.key)) pokeLocked(); });
+
+/* ---------------- Player & library events ---------------- */
+player.on((kind) => {
+  if (kind === 'state' || kind === 'track') updateStatus();
+  if (kind === 'error' && player.state.error) toast(player.state.error, 2200);
+  for (const v of stack) v.onPlayer(kind);
+  if (kind === 'track' && stack[0]) stack[0].refresh();
+});
+
+apple.on((kind) => { if (kind === 'auth') { const v = top(); if (v) v.refresh(); } });
+
+lib.onChange(() => {
+  const v = top();
+  if (v) v.refresh();
+  if (stack[0] && stack[0] !== v) stack[0].refresh();
+});
+
+/* ---------------- Start ---------------- */
+async function start() {
+  applyCurrentSkin();
+  updateStatus();
+  try {
+    await lib.load();
+  } catch (err) {
+    console.error(err);
+    toast('Storage is blocked in this browser mode', 4000);
+  }
+  push(mainMenu());
+  await player.restore();
+  try { if (localStorage.getItem('pd.apple')) apple.resume(); } catch { /* ignore */ }
+  stack[0].refresh();
+  if (!lib.count()) setTimeout(() => { if (!lib.count() && !importing && stack.length === 1) toast('Welcome! Choose Add Music to begin', 3000); }, 600);
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+
+// For automated tests only.
+window.__pd = { lib, player, stack, push, pop, settings, skins };
+
+start();

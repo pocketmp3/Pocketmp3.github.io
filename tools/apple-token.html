@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="robots" content="noindex">
+  <title>Apple Music Token Maker</title>
+  <link rel="stylesheet" href="apple-token.css">
+  <script type="module" src="apple-token.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Apple Music Token Maker</h1>
+    <p class="note">This page runs only on your device. Your key file is never uploaded or sent anywhere.</p>
+    <form id="form">
+      <label>Your MusicKit key file (.p8)
+        <input type="file" id="key" accept=".p8,text/plain" required>
+      </label>
+      <label>Key ID (10 letters/numbers)
+        <input type="text" id="kid" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      </label>
+      <label>Team ID (10 letters/numbers)
+        <input type="text" id="team" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      </label>
+      <label>Website address
+        <input type="url" id="origin" value="https://pocketmp3.github.io" required>
+      </label>
+      <button type="submit">Make Token</button>
+    </form>
+    <section id="out" hidden>
+      <h2>Your token</h2>
+      <p class="note">Good until <strong id="exp"></strong>. It only works on the website above. Copy it and send it to Claude.</p>
+      <textarea id="token" readonly rows="8"></textarea>
+      <button type="button" id="copy">Copy Token</button>
+    </section>
+    <p id="err" class="err" hidden></p>
+  </main>
+</body>
+</html>
