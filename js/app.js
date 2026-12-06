@@ -423,6 +423,134 @@ function confirmView(question, yes, onYes) {
   ], { sel: 1 });
 }
 
+/* ---------------- On-screen search keyboard ---------------- */
+const KB_LAYOUTS = {
+  abc: [
+    ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
+    ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', { k: 'del', label: '⌫' }],
+    ['Z', 'X', 'C', 'V', 'B', 'N', 'M', '\'', '&', '-'],
+    [{ k: 'mode', label: '123', w: 2 }, { k: ' ', label: 'Space', w: 5 }, { k: 'go', label: 'Search', w: 3 }]
+  ],
+  num: [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['.', ',', '?', '!', '(', ')', '/', ':', '#', { k: 'del', label: '⌫' }],
+    ['@', '+', '=', '$', '%', '*', '"', '_', '~', ';'],
+    [{ k: 'mode', label: 'ABC', w: 2 }, { k: ' ', label: 'Space', w: 5 }, { k: 'go', label: 'Search', w: 3 }]
+  ]
+};
+
+/**
+ * A retro keyboard on the PocketMP3 screen. Spin the ring to move between keys, press the
+ * middle button to type, or tap keys. The ⌨ button opens the phone's own keyboard instead.
+ * opts.live(q) -> short text shown under the field while typing (optional)
+ * opts.onSubmit(q) -> run the search (usually pushes a results screen)
+ */
+class SearchView extends View {
+  constructor(title, opts) {
+    super(title);
+    this.opts = opts;
+    this.q = '';
+    this.mode = 'abc';
+    this.idx = 0;
+    this.el.classList.add('sv');
+    this.text = h('span', { class: 'sv-text' });
+    this.caret = h('span', { class: 'sv-caret', 'aria-hidden': 'true' });
+    const phoneKb = h('button', { type: 'button', class: 'sv-phone', 'aria-label': 'Use phone keyboard', text: '⌨' });
+    phoneKb.addEventListener('click', () => {
+      if (held) return pokeLocked();
+      ask({ title: opts.phoneTitle || title, label: opts.label || 'Search', placeholder: opts.placeholder || 'Type to search', value: this.q, ok: 'Search', type: 'search' }, (v) => { this.q = v; this.renderField(); this.submit(); });
+    });
+    this.field = h('div', { class: 'sv-field', role: 'textbox', 'aria-label': 'Search text' }, this.text, this.caret, phoneKb);
+    this.status = h('div', { class: 'sv-status' });
+    this.kb = h('div', { class: 'sv-kb', role: 'group', 'aria-label': 'Keyboard' });
+    this.kb.addEventListener('click', (e) => {
+      const key = e.target.closest('.key');
+      if (!key) return;
+      if (held) return pokeLocked();
+      sound.unlock();
+      this.idx = +key.dataset.i;
+      this.press();
+    });
+    this.el.append(this.field, this.status, this.kb);
+    this.onKey = (e) => this.physicalKey(e);
+    this.renderKeys();
+    this.renderField();
+  }
+
+  keys() { return KB_LAYOUTS[this.mode].flat().map((k) => (typeof k === 'string' ? { k, label: k } : k)); }
+
+  renderKeys() {
+    const keys = this.keys();
+    this.idx = Math.min(this.idx, keys.length - 1);
+    this.kb.replaceChildren(...keys.map((k, i) => {
+      const b = h('button', { type: 'button', class: `key${k.k.length > 1 || k.k === ' ' ? ' wide' : ''}${k.k === 'go' ? ' go' : ''}${i === this.idx ? ' sel' : ''}`, dataset: { i: String(i) }, 'aria-label': k.k === 'del' ? 'Delete' : k.label, text: k.label, tabindex: '-1' });
+      if (k.w) b.style.gridColumn = `span ${k.w}`;
+      return b;
+    }));
+  }
+
+  renderField() {
+    this.text.textContent = this.q;
+    this.field.classList.toggle('empty', !this.q);
+    this.text.dataset.placeholder = this.opts.placeholder || 'Type to search';
+    const live = this.q.trim() && this.opts.live ? this.opts.live(this.q) : '';
+    this.status.textContent = live || (this.q ? 'Press Search when ready' : 'Spin to pick a letter · press center to type');
+  }
+
+  setIdx(i) {
+    const n = this.kb.children.length;
+    this.kb.children[this.idx]?.classList.remove('sel');
+    this.idx = ((i % n) + n) % n;
+    this.kb.children[this.idx]?.classList.add('sel');
+  }
+
+  type(ch) {
+    if (this.q.length >= 60) return;
+    this.q += ch;
+    this.renderField();
+  }
+
+  press() {
+    const k = this.keys()[this.idx];
+    if (!k) return;
+    if (k.k === 'del') { this.q = this.q.slice(0, -1); this.renderField(); }
+    else if (k.k === 'mode') { this.mode = this.mode === 'abc' ? 'num' : 'abc'; this.renderKeys(); }
+    else if (k.k === 'go') this.submit();
+    else this.type(this.q ? k.k.toLowerCase() : k.k);
+  }
+
+  submit() {
+    const q = this.q.trim();
+    if (!q) { toast('Type something to search'); return; }
+    this.opts.onSubmit(q);
+  }
+
+  tick(d) { this.setIdx(this.idx + d); return true; }
+  center() { this.press(); }
+  centerLong() { this.q = ''; this.renderField(); toast('Cleared'); }
+  button(z) {
+    // The ring's sides jump a whole row on the keyboard.
+    if (z === 'next' || z === 'prev') { this.setIdx(this.idx + (z === 'next' ? 10 : -10)); return true; }
+    return false;
+  }
+
+  /** Typing on a computer keyboard goes straight into the search. */
+  physicalKey(e) {
+    if (top() !== this || !$('sheet').hidden || held || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Backspace') { this.q = this.q.slice(0, -1); this.renderField(); }
+    else if (e.key === 'Enter') this.submit();
+    else if (e.key.length === 1 && e.key !== ' ' ? true : e.key === ' ' && this.q) this.type(e.key);
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+
+  mount() { window.addEventListener('keydown', this.onKey, true); }
+  unmount() { window.removeEventListener('keydown', this.onKey, true); }
+}
+
+function searchScreen(title, opts) { push(new SearchView(title, opts)); }
+
 /* ---------------- Music menus ---------------- */
 function albumView(key) {
   const a = lib.album(key);
@@ -574,7 +702,11 @@ function musicView() {
     { label: 'Songs', arrow: true, onSelect: () => push(songsView('Songs', () => lib.allTracks())) },
     { label: 'Genres', arrow: true, onSelect: () => push(new ListView('Genres', () => (lib.count() ? lib.genres().map((g) => ({ key: g.name, label: g.name, detail: g.count, arrow: true, onSelect: () => push(songsView(g.name, () => lib.genreTracks(g.name))) })) : emptyLibraryItems()))) },
     { label: 'Album Shelf', arrow: true, onSelect: () => push(new ShelfView()) },
-    { label: 'Search…', arrow: true, onSelect: () => ask({ title: 'Search Your Music', label: 'Song, artist or album', placeholder: 'Type to search', ok: 'Search', type: 'search' }, (q) => push(songsView(`“${q}”`, () => lib.search(q), { sub: 'artist-album', empty: 'No matches' }))) }
+    { label: 'Search\u2026', arrow: true, onSelect: () => searchScreen('Search Music', {
+      placeholder: 'Song, artist or album',
+      live: (q) => { const n = lib.search(q).length; return `${n} match${n === 1 ? '' : 'es'}`; },
+      onSubmit: (q) => push(songsView(`\u201c${q}\u201d`, () => lib.search(q), { sub: 'artist-album', empty: 'No matches' }))
+    }) }
   ]);
 }
 
@@ -799,7 +931,7 @@ function runPreviewSearch(q) {
 }
 
 function askPreviews() {
-  ask({ title: 'Free Song Previews', label: 'Song or artist', placeholder: 'Search any song', ok: 'Search', type: 'search', note: 'Plays free 30-second previews. No sign-in needed.' }, (q) => runPreviewSearch(q));
+  searchScreen('Previews', { placeholder: 'Song or artist', onSubmit: (q) => runPreviewSearch(q) });
 }
 
 function appleSongItems(songs) {
@@ -961,7 +1093,7 @@ function myAppleMusicView() {
 
 function embedMenuItems() {
   return [
-    { key: 'esearch', label: 'Search Apple Music…', arrow: true, onSelect: () => ask({ title: 'Search Apple Music', label: 'Song, artist or album', placeholder: 'Search', ok: 'Search', type: 'search' }, catalogSearch) },
+    { key: 'esearch', label: 'Search Apple Music…', arrow: true, onSelect: () => searchScreen('Search Apple', { placeholder: 'Song, artist or album', onSubmit: catalogSearch }) },
     { key: 'emine', label: 'My Apple Music', sub: 'Saved songs, albums & playlists', arrow: true, onSelect: () => push(myAppleMusicView()) },
     info('Plays in Apple’s player.', 'Full songs when signed in to Apple Music; otherwise 30-second clips.')
   ];
@@ -981,7 +1113,7 @@ class AppleMusicView extends ListView {
         items.push(info('Use your own Apple Music', 'subscription to play full songs here'));
       } else {
         items.push(
-          { key: 'search', label: 'Search Apple Music…', arrow: true, onSelect: () => ask({ title: 'Search Apple Music', label: 'Song, artist or album', placeholder: 'Search', ok: 'Search', type: 'search' }, (q) => push(appleSearch(q))) },
+          { key: 'search', label: 'Search Apple Music…', arrow: true, onSelect: () => searchScreen('Search Apple', { placeholder: 'Song, artist or album', onSubmit: (q) => push(appleSearch(q)) }) },
           { key: 'pl', label: 'Your Playlists', arrow: true, onSelect: () => push(asyncList('Your Playlists', apple.libraryPlaylists, collectionItems)) },
           { key: 'al', label: 'Your Albums', arrow: true, onSelect: () => push(asyncList('Your Albums', apple.libraryAlbums, collectionItems)) },
           { key: 'so', label: 'Your Songs', arrow: true, onSelect: () => push(asyncList('Your Songs', apple.librarySongs, appleSongItems)) },
@@ -1098,7 +1230,9 @@ function ask(opts, onOk) {
     h('button', { class: 'btn', type: 'submit', text: opts.ok || 'OK' }));
   form.addEventListener('submit', submit);
   openSheet(opts.title, [form]);
-  setTimeout(() => input.focus(), 50);
+  // iPhones only show the keyboard if focus happens during the tap itself, so focus right away.
+  input.focus();
+  setTimeout(() => { if (document.activeElement !== input) input.focus(); }, 60);
 }
 
 /* ---------------- Add music ---------------- */

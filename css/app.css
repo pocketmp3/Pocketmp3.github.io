@@ -782,3 +782,66 @@ body[data-theme="wood"] .btn, body[data-theme="amber"] .btn { background: linear
 @media (prefers-reduced-motion: reduce) {
   .row-label.marquee .lbl { animation: none; }
 }
+
+/* ================= On-screen search keyboard ================= */
+.sv { padding: 2cqw 2.4cqw 2.4cqw; gap: 1.4cqw; }
+.sv-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.4cqw;
+  min-height: 9cqw;
+  padding: 0 1cqw 0 2.6cqw;
+  border-radius: 1.6cqw;
+  background: var(--lcd-bg);
+  border: 0.4cqw solid var(--accent);
+  box-shadow: inset 0 0.3cqw 0.8cqw rgba(0, 0, 0, 0.12);
+  font-weight: 700;
+  font-size: 4.4cqw;
+  overflow: hidden;
+}
+.sv-text { white-space: pre; overflow: hidden; text-overflow: ellipsis; direction: ltr; max-width: calc(100% - 12cqw); }
+.sv-field.empty .sv-text::before { content: attr(data-placeholder); color: var(--lcd-dim); font-weight: 500; }
+.sv-field.empty .sv-caret { order: -1; }
+.sv-caret { width: 0.5cqw; height: 5.4cqw; background: var(--accent); animation: blink 1s steps(1) infinite; flex: none; }
+@keyframes blink { 50% { opacity: 0; } }
+.sv-phone {
+  margin-left: auto;
+  flex: none;
+  border: 0;
+  border-radius: 1.2cqw;
+  background: var(--row-line, rgba(0, 0, 0, 0.07));
+  color: var(--lcd-fg);
+  font: inherit;
+  font-size: 4.6cqw;
+  line-height: 1;
+  width: 9cqw;
+  height: 7cqw;
+  cursor: pointer;
+}
+.sv-status { flex: none; font-size: 3.1cqw; color: var(--lcd-dim); text-align: center; font-weight: 600; min-height: 4cqw; }
+.sv-kb {
+  margin-top: auto;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 0.9cqw;
+}
+.key {
+  border: 0;
+  border-radius: 1.2cqw;
+  min-height: 7.4cqw;
+  padding: 0;
+  font: inherit;
+  font-size: 3.6cqw;
+  font-weight: 700;
+  color: var(--lcd-fg);
+  background: var(--row-line, rgba(0, 0, 0, 0.07));
+  box-shadow: 0 0.3cqw 0 rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.key.wide { font-size: 3.2cqw; }
+.key.go { color: var(--accent); }
+.key.sel { background: linear-gradient(180deg, var(--accent-2), var(--accent)); color: var(--sel-fg, #fff); transform: translateY(-0.2cqw); }
+.key:active { transform: translateY(0.3cqw); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .sv-caret { animation: none; } }

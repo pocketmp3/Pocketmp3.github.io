@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app so it opens without internet.
 // Network first (so updates show up right away), falling back to the saved copy when offline.
-const CACHE = 'pocketmp3-v10';
+const CACHE = 'pocketmp3-v11';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/apple.js', 'js/config.js', 'js/skins.js', 'js/db.js', 'js/game.js', 'js/library.js', 'js/online.js', 'js/player.js', 'js/sound.js', 'js/tags.js', 'js/ui.js', 'js/wheel.js',

@@ -158,10 +158,13 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${shots}/10-apple-signin.png` });
   await page.locator('.view').last().locator('.row', { hasText: 'Free Song Previews' }).click();
-  await page.fill('.sheet input', 'candy');
-  await page.click('.sheet .btn');
+  await page.waitForSelector('.sv-kb .key');
+  await page.keyboard.type('candy');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.view >> text=Preview Song');
   ok(true, 'preview search shows results');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(350);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(350);
 
@@ -196,8 +199,9 @@ try {
   await page.keyboard.press('Escape'); await page.waitForTimeout(300);
   await page.keyboard.press('Escape'); await page.waitForTimeout(300);
   await page.locator('.view').last().locator('.row', { hasText: 'Search Apple Music' }).click();
-  await page.fill('.sheet input', 'anything');
-  await page.click('.sheet .btn');
+  await page.waitForSelector('.sv-kb .key');
+  await page.keyboard.type('anything');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.view >> text=Searched Song');
   ok(await page.locator('.view').last().locator('.row.section').count() === 2, 'Apple Music search groups songs and albums');
   await page.screenshot({ path: `${shots}/14-apple-search.png` });
@@ -261,6 +265,30 @@ try {
     await page.screenshot({ path: `${shots}/skin-${id}.png` });
   }
   await page.evaluate(() => window.__pd.skins.applySkin(document.getElementById('device'), window.__pd.settings.theme, window.__pd.settings.custom));
+
+  // On-screen search keyboard: ring picks letters, live match count, results
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Music' }).first().click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: 'Search' }).click();
+  await page.waitForSelector('.sv-kb .key');
+  await page.waitForTimeout(350);
+  // From Q: spin down 10 keys to A... use ArrowDown (one key per step) then center.
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown');
+  await page.click('#center');
+  await page.waitForTimeout(150);
+  ok((await page.locator('.sv-text').textContent()) === 'A', 'ring + center types a letter');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('tid');
+  await page.waitForTimeout(150);
+  ok((await page.locator('.sv-status').textContent()) === '1 match', 'live match count while typing');
+  await page.screenshot({ path: `${shots}/28-search-keyboard.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(450);
+  ok((await page.locator('.view').last().innerText()).includes('Tidal Lights'), 'search results show');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(350);
+  ok((await page.locator('.sv-text').textContent()) === 'tid', 'back from results keeps what you typed');
 
   // Playlists of your own songs
   await home();
@@ -358,8 +386,11 @@ try {
   await desk.waitForTimeout(400);
   ok((await desk.locator('.view').last().textContent()).includes('Search Apple Music'), 'without Apple account, free Apple player menu shows');
   await desk.locator('.view').last().locator('.row', { hasText: 'Search Apple Music' }).click();
-  await desk.fill('.sheet input', 'big');
-  await desk.click('.sheet .btn');
+  await desk.waitForSelector('.sv-kb .key');
+  // Type with the on-screen keys: tap B, I, G
+  for (const k of ['B', 'I', 'G']) await desk.locator('.sv-kb .key', { hasText: new RegExp(`^${k}$`) }).click();
+  ok((await desk.locator('.sv-text').textContent()) === 'Big', 'tapping on-screen keys types');
+  await desk.locator('.sv-kb .key.go').click();
   await desk.waitForSelector('.view >> text=Big Song');
   await desk.waitForTimeout(400);
   await desk.screenshot({ path: `${shots}/21-embed-search.png` });
@@ -368,6 +399,7 @@ try {
   const src = await desk.locator('iframe.embed-frame').getAttribute('src');
   ok(src === 'https://embed.music.apple.com/us/album/big-song/111?i=222', `song opens in Apple's player inside the screen (${src})`);
   await desk.screenshot({ path: `${shots}/22-embed-player.png` });
+  await desk.keyboard.press('Escape'); await desk.waitForTimeout(350);
   await desk.keyboard.press('Escape'); await desk.waitForTimeout(350);
   await desk.keyboard.press('Escape'); await desk.waitForTimeout(350);
   await desk.locator('.view').last().locator('.row', { hasText: 'My Apple Music' }).click();
