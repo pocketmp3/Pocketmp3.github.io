@@ -1,76 +1,39 @@
-// Tries each way PocketMP3 talks to Apple and shows what works.
+// Tries different ways of asking Apple's search, each with a never-used search so no saved answer is reused.
 const out = document.getElementById('out');
-const row = (name) => { const li = document.createElement('li'); li.textContent = `${name}: checking…`; out.append(li); return li; };
-const show = (li, name, ok, detail) => {
-  li.replaceChildren();
+const add = (cls, text, detail) => {
+  const li = document.createElement('li');
   const b = document.createElement('span');
-  b.className = ok ? 'ok' : 'bad';
-  b.textContent = `${ok ? 'OK' : 'FAILED'} — ${name}`;
+  b.className = cls;
+  b.textContent = text;
   const s = document.createElement('small');
   s.textContent = detail || '';
   li.append(b, s);
-};
-const violations = [];
-document.addEventListener('securitypolicyviolation', (e) => violations.push(`${e.violatedDirective} ${e.blockedURI}`));
-const URL1 = 'https://itunes.apple.com/search?term=drake&media=music&entity=song&limit=1&country=US';
-
-async function direct() {
-  const li = row('1. Direct search');
-  try {
-    const r = await fetch(URL1, { credentials: 'omit' });
-    const t = await r.text();
-    show(li, '1. Direct search', r.ok && t.includes('resultCount'), `status ${r.status}, ${t.length} chars`);
-  } catch (e) { show(li, '1. Direct search', false, `${e.name}: ${e.message}`); }
-}
-async function pageStyle() {
-  const li = row('1b. Page-style search');
-  try {
-    const r = await fetch(URL1, { credentials: 'omit', headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
-    const t = await r.text();
-    show(li, '1b. Page-style search', r.ok && t.includes('resultCount'), `status ${r.status}, ${t.length} chars`);
-  } catch (e) { show(li, '1b. Page-style search', false, `${e.name}: ${e.message}`); }
-}
-async function directNoCountry() {
-  const li = row('2. Direct search (simple)');
-  try {
-    const r = await fetch('https://itunes.apple.com/search?term=drake&entity=song&limit=1');
-    show(li, '2. Direct search (simple)', r.ok, `status ${r.status}`);
-  } catch (e) { show(li, '2. Direct search (simple)', false, `${e.name}: ${e.message}`); }
-}
-function jsonp() {
-  const li = row('3. Script-style search');
-  return new Promise((resolve) => {
-    const s = document.createElement('script');
-    const t = setTimeout(() => { show(li, '3. Script-style search', false, 'timed out'); resolve(); }, 10000);
-    window.pdCheckCb = (d) => { clearTimeout(t); show(li, '3. Script-style search', true, `${d.resultCount} result`); resolve(); };
-    s.onerror = () => { clearTimeout(t); show(li, '3. Script-style search', false, 'script failed to load'); resolve(); };
-    s.src = `${URL1}&callback=pdCheckCb`;
-    document.head.append(s);
-  });
-}
-function image() {
-  const li = row('4. Album art');
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => { show(li, '4. Album art', true, `${img.naturalWidth}px`); resolve(); };
-    img.onerror = () => { show(li, '4. Album art', false, 'image failed'); resolve(); };
-    img.src = 'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/51/61/f3/5161f3c4-2292-f035-eb68-6f95bbc9edd6/00602537542338.rgb.jpg/100x100bb.jpg';
-  });
-}
-function info() {
-  const li = document.createElement('li');
-  li.textContent = `Info: ${navigator.userAgent} | lang ${navigator.language} | online ${navigator.onLine} | sw ${!!navigator.serviceWorker?.controller}`;
   out.append(li);
-}
+};
+const terms = ['beyonce', 'coldplay', 'rihanna', 'eminem', 'adele', 'queen', 'prince', 'madonna'];
+const rnd = () => 20 + Math.floor(Math.random() * 180);
+const variants = [
+  ['A. term + entity', (t, n) => `term=${t}&entity=song&limit=${n}`],
+  ['B. + country', (t, n) => `term=${t}&entity=song&limit=${n}&country=US`],
+  ['C. + media', (t, n) => `term=${t}&media=music&entity=song&limit=${n}`],
+  ['D. + media + country', (t, n) => `term=${t}&media=music&entity=song&limit=${n}&country=US`],
+  ['E. album search', (t, n) => `term=${t}&entity=album&limit=${n}`],
+  ['F. no entity', (t, n) => `term=${t}&limit=${n}`]
+];
 
 (async () => {
-  info();
-  await direct();
-  await pageStyle();
-  await directNoCountry();
-  await jsonp();
-  await image();
-  const li = document.createElement('li');
-  li.textContent = `Blocked by page rules: ${violations.length ? violations.join(' | ') : 'none'}`;
-  out.append(li);
+  add('', `Safari ${navigator.userAgent.match(/Version\/([\d.]+)/)?.[1] || '?'}`, '');
+  let i = 0;
+  for (const [name, q] of variants) {
+    const url = `https://itunes.apple.com/search?${q(terms[i++ % terms.length], rnd())}`;
+    try {
+      const r = await fetch(url);
+      const t = await r.text();
+      const ok = r.ok && t.includes('resultCount');
+      add(ok ? 'ok' : 'bad', `${ok ? 'OK' : 'FAILED'} — ${name}`, `status ${r.status}`);
+    } catch (e) {
+      add('bad', `FAILED — ${name}`, `${e.name}: ${e.message}`);
+    }
+  }
+  add('', 'Done', '');
 })();
