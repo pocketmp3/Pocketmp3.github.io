@@ -1,12 +1,44 @@
-// Free 30-second song previews (no sign-in needed).
+// Free 30-second song previews and Apple Music catalog search (no sign-in needed).
+
+/**
+ * Asks Apple's free iTunes Search service. Tries a normal request first; if the browser blocks it
+ * (Apple doesn't always allow other websites to read it directly), falls back to the older
+ * "JSONP" method that Apple supports for websites.
+ */
+let jsonpCount = 0;
+function jsonp(url, timeout = 10000) {
+  return new Promise((resolve, reject) => {
+    const name = `__pdItunes${Date.now().toString(36)}${jsonpCount++}`;
+    const s = document.createElement('script');
+    const done = (fn, v) => { clearTimeout(timer); delete window[name]; s.remove(); fn(v); };
+    const timer = setTimeout(() => done(reject, new Error('Search timed out')), timeout);
+    window[name] = (data) => done(resolve, data);
+    s.src = `${url}&callback=${name}`;
+    s.onerror = () => done(reject, new Error('Search failed'));
+    document.head.append(s);
+  });
+}
+
+let useJsonp = false;
+export async function itunesSearch(params, { signal } = {}) {
+  const url = `https://itunes.apple.com/search?${new URLSearchParams(params)}`;
+  if (!useJsonp) {
+    try {
+      const res = await fetch(url, { signal, credentials: 'omit' });
+      if (res.ok) return await res.json();
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+    }
+    useJsonp = true;
+  }
+  return jsonp(url);
+}
+
+function country() { return (navigator.language || 'en-US').split('-')[1] || 'US'; }
 
 /** Free 30-second previews from the iTunes Search API. */
 export async function searchPreviews(term, { signal } = {}) {
-  const country = (navigator.language || 'en-US').split('-')[1] || 'US';
-  const q = new URLSearchParams({ term, media: 'music', entity: 'song', limit: '40', country });
-  const res = await fetch(`https://itunes.apple.com/search?${q}`, { signal, credentials: 'omit' });
-  if (!res.ok) throw new Error(`Search failed (${res.status})`);
-  const data = await res.json();
+  const data = await itunesSearch({ term, media: 'music', entity: 'song', limit: '40', country: country() }, { signal });
   return (data.results || []).filter((r) => r.previewUrl).map((r) => ({
     kind: 'preview',
     title: r.trackName || 'Untitled',
@@ -54,14 +86,9 @@ export function appleEmbed(raw) {
 
 /** Searches Apple Music's catalog (free, no sign-in) for songs and albums that can open in the embedded player. */
 export async function searchCatalog(term, { signal } = {}) {
-  const country = (navigator.language || 'en-US').split('-')[1] || 'US';
-  const get = async (entity, limit) => {
-    const q = new URLSearchParams({ term, media: 'music', entity, limit: String(limit), country });
-    const res = await fetch(`https://itunes.apple.com/search?${q}`, { signal, credentials: 'omit' });
-    if (!res.ok) throw new Error(`Search failed (${res.status})`);
-    return (await res.json()).results || [];
-  };
-  const [songs, albums] = await Promise.all([get('song', 30), get('album', 15)]);
+  const get = async (entity, limit) => ((await itunesSearch({ term, media: 'music', entity, limit: String(limit), country: country() }, { signal })).results || []);
+  const songs = await get('song', 30);
+  const albums = await get('album', 15).catch(() => []);
   const art = (r) => (r.artworkUrl100 || '').replace(/100x100bb/, '300x300bb');
   return {
     songs: songs.map((r) => ({

@@ -286,7 +286,10 @@ try {
     const results = entity === 'album'
       ? [{ collectionName: 'Big Album', artistName: 'Big Artist', collectionViewUrl: 'https://music.apple.com/us/album/big-album/111?uo=4', artworkUrl100: '', releaseDate: '2020-01-01' }]
       : [{ trackName: 'Big Song', artistName: 'Big Artist', collectionName: 'Big Album', trackViewUrl: 'https://music.apple.com/us/album/big-song/111?i=222&uo=4', trackTimeMillis: 180000, previewUrl: `http://127.0.0.1:${PORT}/tests/media/01-sugar.mp3`, artworkUrl100: '' }];
-    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ results }) });
+    // Like Apple: a direct request isn't readable by other websites, but the JSONP style works.
+    const cb = new URL(route.request().url()).searchParams.get('callback');
+    if (cb) route.fulfill({ status: 200, contentType: 'text/javascript', body: `${cb}(${JSON.stringify({ results })});` });
+    else route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results }) });
   });
   await desk.route('https://embed.music.apple.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><body style="font:16px sans-serif">Apple Music player stand-in</body>' }));
   await desk.locator('.view').last().locator('.row', { hasText: 'Apple Music' }).click();
