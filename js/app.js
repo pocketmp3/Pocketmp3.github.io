@@ -661,8 +661,9 @@ function runPreviewSearch(q) {
       onLong: () => push(previewOptions(p))
     })) : [info('No previews found', 'Try another search')];
     view.render();
-  }).catch(() => {
-    view.source = [info('Couldn’t reach previews', 'Check your internet connection')];
+  }).catch((err) => {
+    console.warn(err);
+    view.source = [info('Couldn’t reach previews', `Details: ${err?.message || err}`)];
     view.render();
   });
 }
@@ -794,8 +795,9 @@ function catalogSearch(q) {
     }));
     view.source = items.length ? items : [info('No matches', 'Try another search')];
     view.render();
-  }).catch(() => {
-    view.source = [info('Couldn’t reach Apple Music', 'Check your internet connection')];
+  }).catch((err) => {
+    console.warn(err);
+    view.source = [info('Couldn’t reach Apple Music', `Details: ${err?.message || err}`)];
     view.render();
   });
 }
