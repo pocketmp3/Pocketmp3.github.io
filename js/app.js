@@ -172,6 +172,9 @@ class ListView extends View {
     this.opts = opts;
     this.sel = opts.sel || 0;
     this.list = h('ul', { class: 'list', role: 'listbox', 'aria-label': title });
+    this.query = '';
+    this.searchSel = false;
+    if (opts.filter) this.buildSearch();
     if (opts.split) {
       this.side = h('div', { class: 'side' });
       this.el.classList.add('split');
@@ -182,6 +185,37 @@ class ListView extends View {
     this.list.addEventListener('scroll', () => this.updateScrollbar(), { passive: true });
     this.bindPointer();
     this.render();
+  }
+
+  /** Search box at the top of the list: touch it and the phone keyboard pops up; the list narrows as you type. */
+  buildSearch() {
+    this.input = h('input', {
+      type: 'search', class: 'ls-input', placeholder: `Search ${this.title.replace(/^[\u201c"]|[\u201d"]$/g, '')}`,
+      'aria-label': `Search in ${this.title}`, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done'
+    });
+    this.clearBtn = h('button', { type: 'button', class: 'ls-clear', 'aria-label': 'Clear search', text: '\u00d7', hidden: true });
+    this.searchBox = h('div', { class: 'lsearch', hidden: true }, h('span', { class: 'ls-icon', 'aria-hidden': 'true' }), this.input, this.clearBtn);
+    this.input.addEventListener('input', () => { this.query = this.input.value; this.sel = 0; this.cur = null; this.render(); });
+    this.input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.input.blur();
+        this.searchSel = false;
+        const first = this.cur.findIndex((it) => !it.info);
+        if (first >= 0) this.setSel(first);
+        this.markSearch();
+      }
+    });
+    this.input.addEventListener('focus', () => { this.searchSel = true; this.markSearch(); });
+    this.clearBtn.addEventListener('click', () => { this.input.value = ''; this.query = ''; this.render(); this.input.focus(); });
+    this.el.append(this.searchBox);
+  }
+
+  markSearch() {
+    if (!this.searchBox) return;
+    this.searchBox.classList.toggle('sel', this.searchSel);
+    this.list.children[this.sel]?.classList.toggle('sel', !this.searchSel);
   }
 
   /** The slim position bar on the right side of the list. */
@@ -215,7 +249,17 @@ class ListView extends View {
 
   render() {
     const prevKey = this.cur?.[this.sel]?.key ?? this.cur?.[this.sel]?.label;
-    const items = this.items();
+    let items = this.items();
+    if (this.searchBox) {
+      const many = items.filter((it) => !it.info).length >= 3;
+      this.searchBox.hidden = !many && !this.query;
+      if (this.query.trim()) {
+        const words = this.query.trim().toLowerCase().split(/\s+/);
+        items = items.filter((it) => !it.info && words.every((w) => `${it.label} ${it.sub || ''} ${it.find || ''}`.toLowerCase().includes(w)));
+        if (!items.length) items = [info('No matches', 'Try fewer letters')];
+      }
+      this.clearBtn.hidden = !this.query;
+    }
     this.cur = items;
     if (prevKey != null) {
       const i = items.findIndex((it) => (it.key ?? it.label) === prevKey);
@@ -235,7 +279,7 @@ class ListView extends View {
       if (it.check) li.append(h('span', { class: 'row-check', text: '✓' }));
       if (it.detail != null) li.append(h('span', { class: 'row-detail', text: String(it.detail) }));
       if (it.arrow) li.append(h('span', { class: 'row-arrow', 'aria-hidden': 'true' }));
-      if (i === this.sel) li.classList.add('sel');
+      if (i === this.sel && !this.searchSel) li.classList.add('sel');
       return li;
     });
     this.list.replaceChildren(...rows);
@@ -258,6 +302,7 @@ class ListView extends View {
   }
 
   setSel(i, scroll = true) {
+    if (this.searchSel) { this.searchSel = false; this.searchBox?.classList.remove('sel'); }
     const rows = this.list.children;
     rows[this.sel]?.classList.remove('sel');
     rows[this.sel]?.setAttribute('aria-selected', 'false');
@@ -279,9 +324,19 @@ class ListView extends View {
 
   tick(d) {
     const items = this.cur;
+    const hasBox = this.searchBox && !this.searchBox.hidden;
+    if (this.searchSel) {
+      if (d < 0) return false;
+      this.searchSel = false;
+      const first = items.findIndex((it) => !it.info);
+      if (first >= 0) this.setSel(first); else this.markSearch();
+      this.markSearch();
+      return true;
+    }
     let i = this.sel;
     for (;;) {
       const n = i + d;
+      if (n < 0 && hasBox) { this.searchSel = true; this.markSearch(); this.list.scrollTop = 0; return true; }
       if (n < 0 || n >= items.length) return false;
       i = n;
       if (!items[i].info) break;
@@ -292,6 +347,7 @@ class ListView extends View {
   }
 
   center() {
+    if (this.searchSel && this.input) { this.input.focus(); return; }
     const it = this.cur[this.sel];
     if (it && !it.info && it.onSelect) it.onSelect(it, this);
   }
@@ -375,7 +431,7 @@ function songsView(title, getTracks, opts = {}) {
     if (!lib.count()) return emptyLibraryItems();
     if (!tracks.length) return [info(opts.empty || 'Nothing here yet')];
     return songItems(tracks, opts);
-  });
+  }, { filter: true });
 }
 
 function songOptions(t, { playlistId, index } = {}) {
@@ -412,7 +468,7 @@ function choosePlaylist(ids, back = 2) {
     { label: 'New Playlist\u2026', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'My Mix', ok: 'Create' }, async (name) => { await lib.createPlaylist(name, ids); done('Playlist created'); }) },
     { label: 'Quick Mix', onSelect: async () => { await lib.addToPlaylist(lib.QUICK_MIX, ids); done('Added to Quick Mix'); } },
     ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, art: mosaic(lib.playlistArt(p.id), p.name, 'thumb'), onSelect: async () => { await lib.addToPlaylist(p.id, ids); done(`Added to ${p.name}`); } }))
-  ]);
+  ], { filter: true });
 }
 
 function confirmView(question, yes, onYes) {
@@ -561,7 +617,7 @@ function albumView(key) {
     const header = { label: al.name, sub: `${al.artist}${al.year ? ' · ' + al.year : ''}`, art: artBox(al.artId, al.name), info: true, key: '__head' };
     return [header, ...songItems(al.tracks, { sub: 'none', numbered: true }),
       { key: '__addalbum', label: 'Add Album to Playlist\u2026', arrow: true, onSelect: () => push(choosePlaylist(al.tracks.map((t) => t.id), 1)) }];
-  });
+  }, { filter: true });
 }
 
 function albumsList(getAlbums, title = 'Albums') {
@@ -569,7 +625,7 @@ function albumsList(getAlbums, title = 'Albums') {
     if (!lib.count()) return emptyLibraryItems();
     const albums = getAlbums();
     return albums.map((a) => ({ key: a.key, label: a.name, sub: a.artist, art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)), onLong: () => push(choosePlaylist(a.tracks.map((t) => t.id), 1)) }));
-  });
+  }, { filter: true });
 }
 
 function artistView(name) {
@@ -581,7 +637,7 @@ function artistView(name) {
       ...albums.map((a) => ({ key: a.key, label: a.name, sub: a.year || '', art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)), onLong: () => push(choosePlaylist(a.tracks.map((t) => t.id), 1)) })),
       { key: '__addall', label: 'Add Artist to Playlist\u2026', arrow: true, onSelect: () => push(choosePlaylist(lib.artistTracks(name).map((t) => t.id), 1)) }
     ];
-  });
+  }, { filter: true });
 }
 
 /** Tap songs to check them into (or out of) a playlist. */
@@ -601,7 +657,7 @@ function songPicker(id) {
         }
       }))
     ];
-  }, { sel: 1 });
+  }, { sel: 1, filter: true });
 }
 
 /** Rearrange a playlist with the ring: press to pick up, spin to move, press to drop. */
@@ -671,7 +727,7 @@ function playlistView(id) {
       items.push({ key: '__del', label: 'Delete Playlist…', danger: true, arrow: true, onSelect: () => push(confirmView(`Delete “${pl.name}”? Songs stay in your library.`, 'Delete', async () => { await lib.deletePlaylist(id); pop(); pop(); })) });
     }
     return items;
-  });
+  }, { filter: true });
 }
 
 function newPlaylistFlow() {
@@ -690,17 +746,17 @@ function playlistsView() {
     { key: '__recent', label: 'Recently Added', arrow: true, onSelect: () => push(songsView('Recently Added', () => lib.recentlyAdded(), { empty: 'No songs yet' })) },
     { key: '__most', label: 'Most Played', arrow: true, onSelect: () => push(songsView('Most Played', () => lib.mostPlayed(), { empty: 'Play some songs first' })) },
     ...lib.playlists().map((p) => ({ key: p.id, label: p.name, sub: `${p.trackIds.length} song${p.trackIds.length === 1 ? '' : 's'}`, art: mosaic(lib.playlistArt(p.id), p.name, 'thumb'), arrow: true, onSelect: () => push(playlistView(p.id)) })),
-  ]);
+  ], { filter: true });
 }
 
 function musicView() {
   return new ListView('Music', () => [
     { label: 'Quick Mix', arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
     { label: 'Playlists', arrow: true, onSelect: () => push(playlistsView()) },
-    { label: 'Artists', arrow: true, onSelect: () => push(new ListView('Artists', () => (lib.count() ? lib.artists().map((a) => ({ key: a.name, label: a.name, detail: a.count, arrow: true, onSelect: () => push(artistView(a.name)) })) : emptyLibraryItems()))) },
+    { label: 'Artists', arrow: true, onSelect: () => push(new ListView('Artists', () => (lib.count() ? lib.artists().map((a) => ({ key: a.name, label: a.name, detail: a.count, arrow: true, onSelect: () => push(artistView(a.name)) })) : emptyLibraryItems()), { filter: true })) },
     { label: 'Albums', arrow: true, onSelect: () => push(albumsList(() => lib.albums())) },
     { label: 'Songs', arrow: true, onSelect: () => push(songsView('Songs', () => lib.allTracks())) },
-    { label: 'Genres', arrow: true, onSelect: () => push(new ListView('Genres', () => (lib.count() ? lib.genres().map((g) => ({ key: g.name, label: g.name, detail: g.count, arrow: true, onSelect: () => push(songsView(g.name, () => lib.genreTracks(g.name))) })) : emptyLibraryItems()))) },
+    { label: 'Genres', arrow: true, onSelect: () => push(new ListView('Genres', () => (lib.count() ? lib.genres().map((g) => ({ key: g.name, label: g.name, detail: g.count, arrow: true, onSelect: () => push(songsView(g.name, () => lib.genreTracks(g.name))) })) : emptyLibraryItems()), { filter: true })) },
     { label: 'Album Shelf', arrow: true, onSelect: () => push(new ShelfView()) },
     { label: 'Search\u2026', arrow: true, onSelect: () => searchScreen('Search Music', {
       placeholder: 'Song, artist or album',
@@ -914,7 +970,7 @@ function previewOptions(p) {
 }
 
 function runPreviewSearch(q) {
-  const view = new ListView(`“${q}”`, [info('Searching…')]);
+  const view = new ListView(`“${q}”`, [info('Searching…')], { filter: true });
   push(view);
   searchPreviews(q).then((results) => {
     view.source = results.length ? results.map((p, i) => ({
@@ -944,7 +1000,7 @@ function appleSongItems(songs) {
 
 /** A list that fills itself from Apple Music once the data arrives. */
 function asyncList(title, load, toItems) {
-  const view = new ListView(title, [info('Loading…')]);
+  const view = new ListView(title, [info('Loading…')], { filter: true });
   load().then((data) => {
     const items = toItems(data);
     view.source = items.length ? items : [info('Nothing here yet')];
@@ -1035,7 +1091,7 @@ function embedOptions(link) {
 function openEmbed(link) { push(new EmbedView(link)); }
 
 function catalogSearch(q) {
-  const view = new ListView(`“${q}”`, [info('Searching…')]);
+  const view = new ListView(`“${q}”`, [info('Searching…')], { filter: true });
   push(view);
   searchCatalog(q).then((r) => {
     const items = [];
@@ -1088,7 +1144,7 @@ function myAppleMusicView() {
       })),
       ...(saved.length ? [] : [info('Nothing saved yet', 'Hold the center button on a search result to save it')])
     ];
-  });
+  }, { filter: true });
 }
 
 function embedMenuItems() {

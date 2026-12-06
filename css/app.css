@@ -845,3 +845,72 @@ body[data-theme="wood"] .btn, body[data-theme="amber"] .btn { background: linear
 .key.sel { background: linear-gradient(180deg, var(--accent-2), var(--accent)); color: var(--sel-fg, #fff); transform: translateY(-0.2cqw); }
 .key:active { transform: translateY(0.3cqw); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .sv-caret { animation: none; } }
+
+/* ================= Search box at the top of lists ================= */
+.lsearch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2.8cqw;
+  margin: 1.2cqw 2cqw 0.8cqw;
+  padding: 0 1.2cqw 0 2.2cqw;
+  height: 8cqw;
+  border-radius: 4cqw;
+  background: var(--row-line, rgba(0, 0, 0, 0.06));
+  border: 0.35cqw solid transparent;
+}
+.lsearch.sel { border-color: var(--accent); background: var(--lcd-bg); }
+.lsearch:focus-within { border-color: var(--accent); background: var(--lcd-bg); }
+.ls-icon {
+  flex: none;
+  width: 3.2cqw;
+  height: 3.2cqw;
+  border: 0.6cqw solid var(--lcd-dim);
+  border-radius: 50%;
+  position: relative;
+}
+.ls-icon::after {
+  content: "";
+  position: absolute;
+  width: 0.6cqw;
+  height: 1.8cqw;
+  background: var(--lcd-dim);
+  right: -1.2cqw;
+  bottom: -1.6cqw;
+  transform: rotate(-45deg);
+  border-radius: 0.3cqw;
+}
+.ls-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lcd-fg);
+  font: inherit;
+  font-size: max(16px, 3.8cqw); /* 16px+ stops iPhone from zooming in */
+  font-weight: 600;
+  padding: 0;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.ls-input::placeholder { color: var(--lcd-dim); font-weight: 500; }
+.ls-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.ls-clear {
+  flex: none;
+  border: 0;
+  width: 5.4cqw;
+  height: 5.4cqw;
+  border-radius: 50%;
+  background: var(--lcd-dim);
+  color: var(--lcd-bg);
+  font: inherit;
+  font-size: 3.6cqw;
+  font-weight: 800;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+.view:has(.lsearch:not([hidden])) .sbar { top: 11cqw; }

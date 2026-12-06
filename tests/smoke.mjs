@@ -266,6 +266,34 @@ try {
   }
   await page.evaluate(() => window.__pd.skins.applySkin(document.getElementById('device'), window.__pd.settings.theme, window.__pd.settings.custom));
 
+  // Search box at the top of lists: type to narrow, ring can reach it
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Music' }).first().click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: /^Songs$/ }).click();
+  await page.waitForTimeout(400);
+  ok(await page.locator('.view').last().locator('.lsearch:not([hidden])').count() === 1, 'song list has a search box at the top');
+  await page.locator('.view').last().locator('.ls-input').fill('lag');
+  await page.waitForTimeout(200);
+  const filtered = await page.locator('.view').last().locator('.row').allInnerTexts();
+  ok(filtered.length === 1 && filtered[0].includes('Lagoon Drive'), `typing narrows the list (${filtered.length} left)`);
+  await page.screenshot({ path: `${shots}/29-list-search.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  await page.locator('.view').last().locator('.ls-clear').click();
+  await page.waitForTimeout(150);
+  await page.locator('.view').last().locator('.ls-input').blur();
+  ok(await page.locator('.view').last().locator('.row').count() > 5, 'clearing shows the whole list again');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await page.waitForTimeout(150);
+  ok(await page.locator('.view').last().locator('.lsearch.sel').count() === 1, 'ring reaches the search box');
+  await page.click('#center');
+  await page.waitForTimeout(150);
+  ok(await page.evaluate(() => document.activeElement?.classList.contains('ls-input')), 'center button opens typing in the search box');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+
   // On-screen search keyboard: ring picks letters, live match count, results
   await home();
   await page.locator('.view').last().locator('.row', { hasText: 'Music' }).first().click();
