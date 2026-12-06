@@ -149,6 +149,21 @@ function urlArt(url, name, cls = '') {
   return box;
 }
 
+/** A cover made from up to 4 album covers (for playlists). */
+function mosaic(artIds, name, cls = '') {
+  if (artIds.length < 4) return artBox(artIds[0] || '', name, cls);
+  const box = h('div', { class: `art mosaic ${cls}`.trim() });
+  for (const id of artIds.slice(0, 4)) box.append(artBox(id, name, 'tile'));
+  return box;
+}
+
+function totalTime(tracks) {
+  const s = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+  const hrs = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return hrs ? `${hrs} hr ${m} min` : `${m} min`;
+}
+
 /* ---------------- List view ---------------- */
 class ListView extends View {
   constructor(title, source, opts = {}) {
@@ -162,8 +177,38 @@ class ListView extends View {
       this.el.classList.add('split');
       this.el.append(this.list, this.side);
     } else this.el.append(this.list);
+    this.sbar = h('div', { class: 'sbar', 'aria-hidden': 'true' }, h('div', { class: 'sbar-thumb' }));
+    this.el.append(this.sbar);
+    this.list.addEventListener('scroll', () => this.updateScrollbar(), { passive: true });
     this.bindPointer();
     this.render();
+  }
+
+  /** The slim position bar on the right side of the list. */
+  updateScrollbar() {
+    const { scrollHeight: sh, clientHeight: ch, scrollTop: st } = this.list;
+    const show = sh > ch + 2;
+    this.sbar.classList.toggle('on', show);
+    if (!show) return;
+    const thumb = this.sbar.firstChild;
+    thumb.style.height = `${Math.max(12, (ch / sh) * 100)}%`;
+    thumb.style.top = `${(st / sh) * 100}%`;
+  }
+
+  /** Long names on the highlighted row slide sideways so you can read them. */
+  updateMarquee() {
+    this.list.querySelectorAll('.row-label.marquee').forEach((el) => el.classList.remove('marquee'));
+    const label = this.list.children[this.sel]?.querySelector('.row-label');
+    if (!label || !label.isConnected) return;
+    requestAnimationFrame(() => {
+      const inner = label.firstChild;
+      const extra = inner ? inner.scrollWidth - label.clientWidth : 0;
+      if (extra > 4) {
+        label.style.setProperty('--marq', `${-(extra + 10)}px`);
+        label.style.setProperty('--marq-time', `${Math.max(4, extra / 22 + 3)}s`);
+        label.classList.add('marquee');
+      }
+    });
   }
 
   items() { return typeof this.source === 'function' ? this.source() : this.source; }
@@ -180,11 +225,11 @@ class ListView extends View {
     if (this.sel < 0 || items[this.sel]?.info) this.sel = items.findIndex((it) => !it.info);
     const rows = items.map((it, i) => {
       const li = h('li', {
-        class: `row${it.info ? ' info' : ''}${it.section ? ' section' : ''}${it.art !== undefined ? ' with-art' : ''}${it.danger ? ' danger' : ''}`,
+        class: `row${it.info ? ' info' : ''}${it.section ? ' section' : ''}${it.art !== undefined ? ' with-art' : ''}${it.danger ? ' danger' : ''}${it.moving ? ' moving' : ''}`,
         role: 'option', 'aria-selected': String(i === this.sel), dataset: { i: String(i) }
       });
       if (it.art !== undefined) li.append(it.art);
-      const text = h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: it.label }));
+      const text = h('span', { class: 'row-text' }, h('span', { class: 'row-label' }, h('span', { class: 'lbl', text: it.label })));
       if (it.sub) text.append(h('span', { class: 'row-sub', text: it.sub }));
       li.append(text);
       if (it.check) li.append(h('span', { class: 'row-check', text: '✓' }));
@@ -196,6 +241,8 @@ class ListView extends View {
     this.list.replaceChildren(...rows);
     this.ensureVisible();
     this.updateSide();
+    this.updateMarquee();
+    requestAnimationFrame(() => this.updateScrollbar());
   }
 
   refresh() { if (typeof this.source === 'function') this.render(); else this.updateSide(); }
@@ -218,6 +265,7 @@ class ListView extends View {
     rows[i]?.classList.add('sel');
     rows[i]?.setAttribute('aria-selected', 'true');
     if (scroll) this.ensureVisible();
+    this.updateMarquee();
   }
 
   ensureVisible() {
@@ -357,11 +405,13 @@ function songInfoView(t) {
   return new ListView('Song Info', rows.map(([k, v]) => ({ label: k, detail: v, info: false, key: k })));
 }
 
-function choosePlaylist(ids) {
-  return new ListView('Add to…', () => [
-    { label: 'New Playlist…', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'My Mix', ok: 'Create' }, async (name) => { await lib.createPlaylist(name, ids); toast('Playlist created'); pop(); pop(); }) },
-    { label: 'Quick Mix', onSelect: async () => { await lib.addToPlaylist(lib.QUICK_MIX, ids); toast('Added to Quick Mix'); pop(); pop(); } },
-    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, onSelect: async () => { await lib.addToPlaylist(p.id, ids); toast(`Added to ${p.name}`); pop(); pop(); } }))
+function choosePlaylist(ids, back = 2) {
+  const done = (msg) => { toast(msg); for (let i = 0; i < back; i++) pop(); };
+  const what = ids.length === 1 ? '' : ` (${ids.length} songs)`;
+  return new ListView(`Add to\u2026${what}`, () => [
+    { label: 'New Playlist\u2026', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'My Mix', ok: 'Create' }, async (name) => { await lib.createPlaylist(name, ids); done('Playlist created'); }) },
+    { label: 'Quick Mix', onSelect: async () => { await lib.addToPlaylist(lib.QUICK_MIX, ids); done('Added to Quick Mix'); } },
+    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, art: mosaic(lib.playlistArt(p.id), p.name, 'thumb'), onSelect: async () => { await lib.addToPlaylist(p.id, ids); done(`Added to ${p.name}`); } }))
   ]);
 }
 
@@ -381,7 +431,8 @@ function albumView(key) {
     const al = lib.album(key);
     if (!al) return [info('This album is gone')];
     const header = { label: al.name, sub: `${al.artist}${al.year ? ' · ' + al.year : ''}`, art: artBox(al.artId, al.name), info: true, key: '__head' };
-    return [header, ...songItems(al.tracks, { sub: 'none', numbered: true })];
+    return [header, ...songItems(al.tracks, { sub: 'none', numbered: true }),
+      { key: '__addalbum', label: 'Add Album to Playlist\u2026', arrow: true, onSelect: () => push(choosePlaylist(al.tracks.map((t) => t.id), 1)) }];
   });
 }
 
@@ -389,7 +440,7 @@ function albumsList(getAlbums, title = 'Albums') {
   return new ListView(title, () => {
     if (!lib.count()) return emptyLibraryItems();
     const albums = getAlbums();
-    return albums.map((a) => ({ key: a.key, label: a.name, sub: a.artist, art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)) }));
+    return albums.map((a) => ({ key: a.key, label: a.name, sub: a.artist, art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)), onLong: () => push(choosePlaylist(a.tracks.map((t) => t.id), 1)) }));
   });
 }
 
@@ -399,7 +450,8 @@ function artistView(name) {
     if (!albums.length) return [info('No songs by this artist')];
     return [
       { key: '__all', label: 'All Songs', detail: lib.artistTracks(name).length, arrow: true, onSelect: () => push(songsView(name, () => lib.artistTracks(name), { sub: 'none' })) },
-      ...albums.map((a) => ({ key: a.key, label: a.name, sub: a.year || '', art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)) }))
+      ...albums.map((a) => ({ key: a.key, label: a.name, sub: a.year || '', art: artBox(a.artId, a.name, 'thumb'), arrow: true, onSelect: () => push(albumView(a.key)), onLong: () => push(choosePlaylist(a.tracks.map((t) => t.id), 1)) })),
+      { key: '__addall', label: 'Add Artist to Playlist\u2026', arrow: true, onSelect: () => push(choosePlaylist(lib.artistTracks(name).map((t) => t.id), 1)) }
     ];
   });
 }
@@ -424,13 +476,60 @@ function songPicker(id) {
   }, { sel: 1 });
 }
 
+/** Rearrange a playlist with the ring: press to pick up, spin to move, press to drop. */
+class ReorderView extends ListView {
+  constructor(id) {
+    const st = { holding: null }; // which song is picked up (index), or null
+    super('Rearrange', () => {
+      const tracks = lib.playlistTracks(id);
+      return [
+        info(st.holding == null ? 'Press center to pick up a song' : 'Spin to move \u00b7 press center to drop', st.holding == null ? 'or tap a song, then tap where it goes' : ''),
+        ...tracks.map((t, i) => ({ key: `${t.id}:${i}`, label: t.title, sub: t.artist, moving: st.holding === i, detail: st.holding === i ? '\u2195' : '' }))
+      ];
+    }, { sel: 1 });
+    this.pid = id;
+    this.st = st;
+  }
+  async move(to) {
+    const n = lib.playlistTracks(this.pid).length;
+    to = Math.max(0, Math.min(n - 1, to));
+    const from = this.st.holding;
+    if (to === from) return false;
+    this.st.holding = to;
+    this.sel = to + 1;
+    this.cur = null; // keep the selection on the moved song, not its old spot
+    await lib.moveInPlaylist(this.pid, from, to);
+    this.render();
+    return true;
+  }
+  tick(d) {
+    if (this.st.holding == null) return super.tick(d);
+    this.move(this.st.holding + d);
+    return true;
+  }
+  center() {
+    const idx = this.sel - 1;
+    if (idx < 0) return;
+    if (this.st.holding == null) { this.st.holding = idx; this.cur = null; this.render(); return; }
+    const finish = () => { this.st.holding = null; this.cur = null; this.render(); };
+    if (idx !== this.st.holding) this.move(idx).then(finish); else finish();
+  }
+  button(z) {
+    if (z === 'menu' && this.st.holding != null) { this.st.holding = null; this.cur = null; this.render(); return true; }
+    return false;
+  }
+}
+
 function playlistView(id) {
   const p = lib.playlist(id);
   return new ListView(p ? p.name : 'Playlist', () => {
     const pl = lib.playlist(id);
     if (!pl) return [info('Playlist deleted')];
     const tracks = lib.playlistTracks(id);
-    const items = [{ key: '__add', label: 'Add Songs\u2026', sub: 'Tap songs to check them on or off', arrow: true, onSelect: () => push(songPicker(id)) }];
+    const items = [];
+    if (tracks.length) items.push({ key: '__head', label: `${tracks.length} song${tracks.length === 1 ? '' : 's'}`, sub: totalTime(tracks), art: mosaic(lib.playlistArt(id), pl.name), info: true });
+    items.push({ key: '__add', label: 'Add Songs\u2026', sub: 'Tap songs to check them on or off', arrow: true, onSelect: () => push(songPicker(id)) });
+    if (tracks.length > 1) items.push({ key: '__order', label: 'Rearrange Songs\u2026', sub: 'Move songs up or down with the ring', arrow: true, onSelect: () => push(new ReorderView(id)) });
     if (tracks.length) items.push(...songItems(tracks, { playlistId: id }));
     else items.push(info(id === lib.QUICK_MIX ? 'Quick Mix is empty' : 'No songs yet', 'Choose Add Songs to fill it'));
     if (tracks.length) {
@@ -459,10 +558,10 @@ function newPlaylistFlow() {
 function playlistsView() {
   return new ListView('Playlists', () => [
     { key: '__new', label: 'New Playlist\u2026', arrow: true, onSelect: newPlaylistFlow },
-    { key: lib.QUICK_MIX, label: 'Quick Mix', detail: lib.playlist(lib.QUICK_MIX)?.trackIds.length || '', arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
+    { key: lib.QUICK_MIX, label: 'Quick Mix', detail: lib.playlist(lib.QUICK_MIX)?.trackIds.length || '', art: mosaic(lib.playlistArt(lib.QUICK_MIX), 'Quick Mix', 'thumb'), arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
     { key: '__recent', label: 'Recently Added', arrow: true, onSelect: () => push(songsView('Recently Added', () => lib.recentlyAdded(), { empty: 'No songs yet' })) },
     { key: '__most', label: 'Most Played', arrow: true, onSelect: () => push(songsView('Most Played', () => lib.mostPlayed(), { empty: 'Play some songs first' })) },
-    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, arrow: true, onSelect: () => push(playlistView(p.id)) })),
+    ...lib.playlists().map((p) => ({ key: p.id, label: p.name, sub: `${p.trackIds.length} song${p.trackIds.length === 1 ? '' : 's'}`, art: mosaic(lib.playlistArt(p.id), p.name, 'thumb'), arrow: true, onSelect: () => push(playlistView(p.id)) })),
   ]);
 }
 

@@ -268,6 +268,24 @@ export async function removeFromPlaylist(id, index) {
   await savePlaylist(p);
   emit();
 }
+/** Moves a song inside a playlist from one position to another. */
+export async function moveInPlaylist(id, from, to) {
+  const p = state.playlists.get(id);
+  if (!p || from === to || from < 0 || to < 0 || from >= p.trackIds.length || to >= p.trackIds.length) return;
+  const [x] = p.trackIds.splice(from, 1);
+  p.trackIds.splice(to, 0, x);
+  await savePlaylist(p);
+  emit();
+}
+/** Album art ids for a playlist cover (up to 4 different covers). */
+export function playlistArt(id) {
+  const seen = [];
+  for (const t of playlistTracks(id)) {
+    if (t.artId && !seen.includes(t.artId)) seen.push(t.artId);
+    if (seen.length === 4) break;
+  }
+  return seen;
+}
 export async function clearPlaylist(id) {
   const p = state.playlists.get(id);
   if (!p) return;

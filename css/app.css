@@ -739,3 +739,46 @@ body[data-theme="wood"] .btn, body[data-theme="amber"] .btn { background: linear
 .embed-view { padding: 0; }
 .embed-wrap { flex: 1; overflow: auto; touch-action: auto; -webkit-overflow-scrolling: touch; background: var(--lcd-bg); }
 .embed-frame { display: block; width: 100%; height: 100%; min-height: 100%; border: 0; background: transparent; }
+
+/* ================= Polish: scrolling names, position bar, playlist covers, rearranging ================= */
+.row-label .lbl { display: inline-block; }
+.row-label.marquee { text-overflow: clip; }
+.row-label.marquee .lbl { animation: marq var(--marq-time, 6s) ease-in-out infinite; }
+@keyframes marq {
+  0%, 18% { transform: translateX(0); }
+  70%, 82% { transform: translateX(var(--marq)); }
+  100% { transform: translateX(0); }
+}
+
+.list { scrollbar-width: none; }
+.list::-webkit-scrollbar { display: none; }
+.view { position: absolute; }
+.sbar {
+  position: absolute;
+  top: 1cqw;
+  bottom: 1cqw;
+  right: 0.6cqw;
+  width: 1cqw;
+  border-radius: 1cqw;
+  background: var(--row-line, rgba(0, 0, 0, 0.06));
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+  z-index: 3;
+}
+.sbar.on { opacity: 1; }
+.sbar-thumb { position: absolute; left: 0; right: 0; border-radius: inherit; background: var(--accent); opacity: 0.75; }
+.split .sbar { right: calc(44% + 0.6cqw); }
+.row { padding-right: 3.4cqw; }
+
+.art.mosaic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 0; background: #222; }
+.art.mosaic .tile { width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
+.art.mosaic .tile.ph .ico { width: 60%; height: 60%; }
+.row.info.with-art .art { width: 13cqw; height: 13cqw; }
+
+.row.moving { background: var(--row-line, rgba(0, 0, 0, 0.06)); outline: 0.5cqw dashed var(--accent); outline-offset: -0.5cqw; }
+.row.moving.sel { background: linear-gradient(180deg, var(--accent-2), var(--accent)); outline-color: var(--sel-fg, #fff); }
+
+@media (prefers-reduced-motion: reduce) {
+  .row-label.marquee .lbl { animation: none; }
+}

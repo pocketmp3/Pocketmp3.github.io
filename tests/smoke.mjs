@@ -286,9 +286,43 @@ try {
   const plText = await page.locator('.view').last().innerText();
   ok(plText.includes('Sugar Static') && plText.includes('Tidal Lights') && !plText.includes('Midnight Ride'), 'playlist shows the chosen songs');
   await page.screenshot({ path: `${shots}/25-playlist.png` });
+  // Rearrange with the ring: pick up the first song, move it down one, drop it
+  await page.locator('.view').last().locator('.row', { hasText: 'Rearrange Songs' }).click();
+  await page.waitForTimeout(400);
+  const orderBefore = await page.evaluate(() => [...window.__pd.lib.playlists()[0].trackIds]);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(250);
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${shots}/26-rearrange.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  const orderAfter = await page.evaluate(() => [...window.__pd.lib.playlists()[0].trackIds]);
+  ok(orderAfter[0] === orderBefore[1] && orderAfter[1] === orderBefore[0], 'ring rearranges playlist songs');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(350);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(350);
   ok((await page.locator('.view').last().innerText()).includes('Road Trip'), 'playlist listed under Playlists');
+  await page.screenshot({ path: `${shots}/27-playlists.png` });
+
+  // Add a whole album to the playlist (Music > Albums > hold on album)
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Music' }).first().click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: 'Albums' }).click();
+  await page.waitForTimeout(350);
+  const albumRow = page.locator('.view').last().locator('.row', { hasText: 'Ocean Radio' });
+  const box = await albumRow.boundingBox();
+  await page.mouse.move(box.x + 30, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(800);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await page.locator('.view').last().locator('.row', { hasText: 'Road Trip' }).click();
+  await page.waitForTimeout(400);
+  ok(await page.evaluate(() => window.__pd.lib.playlists()[0].trackIds.length === 5), 'whole album added to playlist');
+  ok((await page.locator('#st-title').textContent()) === 'Albums', 'returns to Albums after adding');
 
   // Persistence across reload
   await page.reload();
