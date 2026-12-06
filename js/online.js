@@ -19,6 +19,14 @@ function jsonp(url, timeout = 10000) {
   });
 }
 
+// Records why a search failed (shown on screen to help fix problems).
+const problems = [];
+if (typeof document !== 'undefined') {
+  document.addEventListener('securitypolicyviolation', (e) => {
+    if (String(e.blockedURI).includes('apple')) problems.push(`policy ${e.violatedDirective} blocked ${e.blockedURI}`);
+  });
+}
+
 let useJsonp = false;
 export async function itunesSearch(params, { signal } = {}) {
   const url = `https://itunes.apple.com/search?${new URLSearchParams(params)}`;
@@ -26,12 +34,21 @@ export async function itunesSearch(params, { signal } = {}) {
     try {
       const res = await fetch(url, { signal, credentials: 'omit' });
       if (res.ok) return await res.json();
+      problems.push(`direct: status ${res.status}`);
     } catch (err) {
       if (err.name === 'AbortError') throw err;
+      problems.push(`direct: ${err.name} ${err.message}`);
     }
     useJsonp = true;
   }
-  return jsonp(url);
+  try {
+    return await jsonp(url);
+  } catch (err) {
+    const detail = [...new Set(problems)].slice(-3).join(' | ');
+    problems.length = 0;
+    useJsonp = false; // try the direct way again next time
+    throw new Error(`${err.message}${detail ? ` (${detail})` : ''} [${navigator.onLine ? 'online' : 'offline'}]`);
+  }
 }
 
 function country() { return (navigator.language || 'en-US').split('-')[1] || 'US'; }
