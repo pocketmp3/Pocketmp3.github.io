@@ -262,6 +262,34 @@ try {
   }
   await page.evaluate(() => window.__pd.skins.applySkin(document.getElementById('device'), window.__pd.settings.theme, window.__pd.settings.custom));
 
+  // Playlists of your own songs
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Playlists' }).click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: 'New Playlist' }).click();
+  await page.fill('.sheet input', 'Road Trip');
+  await page.click('.sheet .btn');
+  await page.waitForTimeout(700);
+  ok((await page.locator('#st-title').textContent()) === 'Add Songs', 'new playlist opens the tap-to-add song list');
+  await page.locator('.view').last().locator('.row', { hasText: 'Sugar Static' }).click();
+  await page.waitForTimeout(250);
+  await page.locator('.view').last().locator('.row', { hasText: 'Tidal Lights' }).click();
+  await page.waitForTimeout(250);
+  await page.locator('.view').last().locator('.row', { hasText: 'Midnight Ride' }).click();
+  await page.waitForTimeout(250);
+  await page.locator('.view').last().locator('.row', { hasText: 'Midnight Ride' }).click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: `${shots}/24-add-songs.png` });
+  ok(await page.locator('.view').last().locator('.row .row-check').count() === 2, 'tapping checks songs on and off');
+  await page.locator('.view').last().locator('.row', { hasText: 'Done' }).click();
+  await page.waitForTimeout(400);
+  const plText = await page.locator('.view').last().innerText();
+  ok(plText.includes('Sugar Static') && plText.includes('Tidal Lights') && !plText.includes('Midnight Ride'), 'playlist shows the chosen songs');
+  await page.screenshot({ path: `${shots}/25-playlist.png` });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(350);
+  ok((await page.locator('.view').last().innerText()).includes('Road Trip'), 'playlist listed under Playlists');
+
   // Persistence across reload
   await page.reload();
   await page.waitForSelector('.row');

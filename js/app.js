@@ -404,13 +404,35 @@ function artistView(name) {
   });
 }
 
+/** Tap songs to check them into (or out of) a playlist. */
+function songPicker(id) {
+  return new ListView('Add Songs', () => {
+    const pl = lib.playlist(id);
+    if (!pl) return [info('Playlist deleted')];
+    if (!lib.count()) return emptyLibraryItems();
+    const inList = new Set(pl.trackIds);
+    return [
+      { key: '__done', label: `Done \u2014 ${pl.trackIds.length} song${pl.trackIds.length === 1 ? '' : 's'}`, arrow: true, onSelect: () => pop() },
+      ...lib.allTracks().map((t) => ({
+        key: t.id, label: t.title, sub: t.artist, check: inList.has(t.id),
+        onSelect: async () => {
+          if (inList.has(t.id)) await lib.removeFromPlaylist(id, pl.trackIds.indexOf(t.id));
+          else await lib.addToPlaylist(id, [t.id]);
+        }
+      }))
+    ];
+  }, { sel: 1 });
+}
+
 function playlistView(id) {
   const p = lib.playlist(id);
   return new ListView(p ? p.name : 'Playlist', () => {
     const pl = lib.playlist(id);
     if (!pl) return [info('Playlist deleted')];
     const tracks = lib.playlistTracks(id);
-    const items = tracks.length ? songItems(tracks, { playlistId: id }) : [info(id === lib.QUICK_MIX ? 'Quick Mix is empty' : 'No songs yet', 'Hold the center button on any song to add it')];
+    const items = [{ key: '__add', label: 'Add Songs\u2026', sub: 'Tap songs to check them on or off', arrow: true, onSelect: () => push(songPicker(id)) }];
+    if (tracks.length) items.push(...songItems(tracks, { playlistId: id }));
+    else items.push(info(id === lib.QUICK_MIX ? 'Quick Mix is empty' : 'No songs yet', 'Choose Add Songs to fill it'));
     if (tracks.length) {
       if (id === lib.QUICK_MIX) {
         items.push({ key: '__save', label: 'Save as Playlist…', arrow: true, onSelect: () => ask({ title: 'Save Quick Mix', label: 'Playlist name', placeholder: 'My Mix', ok: 'Save' }, async (name) => { await lib.createPlaylist(name, pl.trackIds); await lib.clearPlaylist(lib.QUICK_MIX); toast('Saved'); }) });
@@ -425,13 +447,22 @@ function playlistView(id) {
   });
 }
 
+function newPlaylistFlow() {
+  ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'Road Trip', ok: 'Create' }, async (name) => {
+    const p = await lib.createPlaylist(name);
+    push(playlistView(p.id));
+    push(songPicker(p.id));
+    toast('Tap songs to add them');
+  });
+}
+
 function playlistsView() {
   return new ListView('Playlists', () => [
+    { key: '__new', label: 'New Playlist\u2026', arrow: true, onSelect: newPlaylistFlow },
     { key: lib.QUICK_MIX, label: 'Quick Mix', detail: lib.playlist(lib.QUICK_MIX)?.trackIds.length || '', arrow: true, onSelect: () => push(playlistView(lib.QUICK_MIX)) },
     { key: '__recent', label: 'Recently Added', arrow: true, onSelect: () => push(songsView('Recently Added', () => lib.recentlyAdded(), { empty: 'No songs yet' })) },
     { key: '__most', label: 'Most Played', arrow: true, onSelect: () => push(songsView('Most Played', () => lib.mostPlayed(), { empty: 'Play some songs first' })) },
     ...lib.playlists().map((p) => ({ key: p.id, label: p.name, detail: p.trackIds.length, arrow: true, onSelect: () => push(playlistView(p.id)) })),
-    { key: '__new', label: 'New Playlist…', arrow: true, onSelect: () => ask({ title: 'New Playlist', label: 'Playlist name', placeholder: 'Road Trip', ok: 'Create' }, async (name) => { const p = await lib.createPlaylist(name); push(playlistView(p.id)); toast('Hold center on songs to add them'); }) }
   ]);
 }
 
@@ -1302,7 +1333,10 @@ function aboutView() {
 /* ---------------- Main menu ---------------- */
 function mainMenu() {
   return new ListView('PocketMP3', () => {
-    const items = [{ key: 'music', label: 'Music', arrow: true, onSelect: () => push(musicView()) }];
+    const items = [
+      { key: 'music', label: 'Music', arrow: true, onSelect: () => push(musicView()) },
+      { key: 'playlists', label: 'Playlists', arrow: true, onSelect: () => push(playlistsView()) }
+    ];
     if (player.state.current) items.push({ key: 'np', label: 'Now Playing', arrow: true, onSelect: () => push(new NowPlayingView()) });
     items.push(
       { key: 'shuf', label: 'Shuffle Songs', onSelect: () => {
