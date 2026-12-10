@@ -819,9 +819,16 @@ class NowPlayingView extends View {
     this.bar.addEventListener('pointercancel', end);
   }
 
-  /** Spinning scrubs (instead of clicking) whenever the ring is in scrub mode. */
+  /**
+   * On phones/tablets the ring always scrubs (volume is on the phone's side buttons).
+   * On computers it changes volume until you press center to switch to scrubbing.
+   */
+  static get ringScrubs() {
+    return !player.volumeSupported || /iP(hone|ad|od)|Android/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) || window.matchMedia?.('(pointer: coarse)').matches;
+  }
+
   get wantsAngle() {
-    return !!player.state.current && player.time().d > 0 && (this.mode === 'scrub' || !player.volumeSupported);
+    return !!player.state.current && player.time().d > 0 && (this.mode === 'scrub' || (NowPlayingView.ringScrubs && this.mode !== 'volume'));
   }
 
   /** Moves the scrubber; the song itself jumps there a moment later (smooth, not jerky). */
@@ -916,7 +923,7 @@ class NowPlayingView extends View {
 
   tick(d) {
     if (!player.state.current) return false;
-    if (this.mode === 'scrub' || (!player.volumeSupported && this.mode !== 'volume')) {
+    if (this.mode === 'scrub' || (NowPlayingView.ringScrubs && this.mode !== 'volume')) {
       this.setMode('scrub');
       const { t, d: dur } = player.time();
       this.scrubTo((this.scrubT ?? t) + d * Math.max(2, dur / 50));
@@ -941,9 +948,9 @@ class NowPlayingView extends View {
 
   mount() {
     this.renderTrack();
-    if (!player.volumeSupported && !NowPlayingView.hinted) {
+    if (NowPlayingView.ringScrubs && !NowPlayingView.hinted) {
       NowPlayingView.hinted = true;
-      setTimeout(() => toast('Use your phone’s buttons for volume', 2200), 400);
+      setTimeout(() => toast('Spin the ring to move through the song \u00b7 volume: side buttons', 2600), 400);
     }
   }
   unmount() { clearTimeout(this.modeTimer); this.setMode('normal'); }
