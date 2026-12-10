@@ -790,16 +790,82 @@ class NowPlayingView extends View {
     this.empty = h('div', { class: 'np-empty', hidden: true }, icon('note'), h('p', { text: 'Nothing playing' }), h('p', { class: 'hint', text: 'Pick a song from Music' }));
     this.main = h('div', { class: 'np-main' }, this.artWrap, h('div', { class: 'np-info' }, this.tTitle, this.tArtist, this.tAlbum, this.badges));
     this.el.append(this.count, this.main, this.timeRow, this.volRow, this.empty);
-    this.bar.addEventListener('pointerdown', (e) => this.barSeek(e));
+    this.scrubT = null;      // where the scrubber is pointing (seconds) while scrubbing
+    this.lastSeekAt = 0;
+    this.clickAcc = 0;
+    this.bindBar();
     this.renderTrack();
   }
 
-  barSeek(e) {
-    if (held) return pokeLocked();
-    const r = this.bar.getBoundingClientRect();
-    const { d } = player.time();
-    player.seek(((e.clientX - r.left) / r.width) * d);
+  /** Drag along the progress bar with a finger. */
+  bindBar() {
+    let dragging = false;
+    const at = (e) => {
+      const r = this.bar.getBoundingClientRect();
+      const { d } = player.time();
+      return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * d;
+    };
+    this.bar.addEventListener('pointerdown', (e) => {
+      if (held) return pokeLocked();
+      if (!player.time().d) return;
+      dragging = true;
+      this.bar.setPointerCapture(e.pointerId);
+      this.setMode('scrub');
+      this.scrubTo(at(e));
+    });
+    this.bar.addEventListener('pointermove', (e) => { if (dragging) { this.setMode('scrub'); this.scrubTo(at(e)); } });
+    const end = () => { if (!dragging) return; dragging = false; this.commitSeek(); };
+    this.bar.addEventListener('pointerup', end);
+    this.bar.addEventListener('pointercancel', end);
   }
+
+  /** Spinning scrubs (instead of clicking) whenever the ring is in scrub mode. */
+  get wantsAngle() {
+    return !!player.state.current && player.time().d > 0 && (this.mode === 'scrub' || !player.volumeSupported);
+  }
+
+  /** Moves the scrubber; the song itself jumps there a moment later (smooth, not jerky). */
+  scrubTo(sec) {
+    const { d } = player.time();
+    if (!d) return;
+    this.scrubT = Math.max(0, Math.min(d - 0.5, sec));
+    this.renderTime();
+    clearTimeout(this.seekTimer);
+    if (performance.now() - this.lastSeekAt > 350) this.commitSeek(false);
+    else this.seekTimer = setTimeout(() => this.commitSeek(false), 120);
+  }
+
+  commitSeek(done = true) {
+    clearTimeout(this.seekTimer);
+    if (this.scrubT == null) return;
+    this.lastSeekAt = performance.now();
+    player.seek(this.scrubT);
+    if (done) {
+      const target = this.scrubT;
+      // Keep showing the target until the player catches up, so the bar doesn't jump back.
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = setTimeout(() => { if (this.scrubT === target) { this.scrubT = null; this.renderTime(); } }, 700);
+    }
+  }
+
+  /** Finger moved around the ring by d degrees. Two full turns = the whole song; fast spins go further. */
+  angle(d) {
+    const { t, d: dur } = player.time();
+    if (!dur) return;
+    if (this.mode !== 'scrub') this.setMode('scrub');
+    else this.setMode('scrub'); // restart the "back to normal" timer
+    const now = performance.now();
+    const dt = Math.max(8, now - (this.lastAngleAt || 0));
+    this.lastAngleAt = now;
+    const speed = Math.abs(d) / dt; // degrees per millisecond
+    const boost = Math.max(1, Math.min(4, 1 + (speed - 0.25) * 2.5));
+    const perDeg = Math.max(dur / 720, 0.04);
+    this.scrubTo((this.scrubT ?? t) + d * perDeg * boost);
+    this.clickAcc += Math.abs(d);
+    if (this.clickAcc >= 18) { this.clickAcc = 0; clickSound(); }
+  }
+
+  dragEnd() { if (this.mode === 'scrub') this.commitSeek(); }
 
   renderTrack() {
     const c = player.state.current;
@@ -828,7 +894,8 @@ class NowPlayingView extends View {
   }
 
   renderTime() {
-    const { t, d } = player.time();
+    const { t: now, d } = player.time();
+    const t = this.scrubT ?? now;
     const pct = d ? Math.min(100, (t / d) * 100) : 0;
     this.fill.style.width = `${pct}%`;
     this.knob.style.left = `${pct}%`;
@@ -842,6 +909,7 @@ class NowPlayingView extends View {
     this.volRow.hidden = m !== 'volume';
     this.timeRow.hidden = !player.state.current || m === 'volume';
     clearTimeout(this.modeTimer);
+    if (m !== 'scrub' && this.scrubT != null) this.commitSeek();
     if (m !== 'normal') this.modeTimer = setTimeout(() => this.setMode('normal'), 2500);
     if (m === 'volume') this.volFill.style.width = `${Math.round(player.el.volume * 100)}%`;
   }
@@ -849,10 +917,9 @@ class NowPlayingView extends View {
   tick(d) {
     if (!player.state.current) return false;
     if (this.mode === 'scrub' || (!player.volumeSupported && this.mode !== 'volume')) {
-      if (this.mode !== 'scrub') this.setMode('scrub');
-      const { t } = player.time();
-      player.seek(t + d * 5);
       this.setMode('scrub');
+      const { t, d: dur } = player.time();
+      this.scrubTo((this.scrubT ?? t) + d * Math.max(2, dur / 50));
       return true;
     }
     player.setVolume(player.el.volume + d * 0.05);
@@ -1770,6 +1837,7 @@ attachWheel({
   center: $('center'),
   onTick: (d) => { if (!top().wantsAngle) handleTick(d); },
   onAngle: (_a, d) => { const v = top(); if (v.wantsAngle) v.angle(d); },
+  onDragEnd: () => { const v = top(); if (v.dragEnd) v.dragEnd(); },
   onButton: handleButton,
   onCenter: () => { sound.unlock(); clickSound(); top().center(); },
   onCenterLong: () => top().centerLong(),

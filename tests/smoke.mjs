@@ -115,6 +115,22 @@ try {
   await page.waitForTimeout(300);
   ok(await page.evaluate(() => window.__pd.player.el.paused), 'play button pauses');
 
+  // Scrubbing: press center, spin forward, then back
+  await page.click('#center');
+  await page.waitForTimeout(200);
+  const t0 = await page.evaluate(() => window.__pd.player.el.currentTime);
+  await spin(300);
+  await page.waitForTimeout(500);
+  const t1 = await page.evaluate(() => window.__pd.player.el.currentTime);
+  ok(t1 - t0 >= 8, `spinning forward scrubs ahead (${t0.toFixed(1)}s -> ${t1.toFixed(1)}s)`);
+  await page.screenshot({ path: `${shots}/05b-scrub.png` });
+  await spin(-200);
+  await page.waitForTimeout(500);
+  const t2 = await page.evaluate(() => window.__pd.player.el.currentTime);
+  ok(t2 < t1 - 4, `spinning back scrubs back (${t1.toFixed(1)}s -> ${t2.toFixed(1)}s)`);
+  await page.click('#center');
+  await page.waitForTimeout(200);
+
   // Long press center -> options -> Add to Quick Mix
   await page.mouse.move(cx, cy);
   await page.mouse.down();
