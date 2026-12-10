@@ -6,6 +6,7 @@ import { attachWheel, attachKeys } from './wheel.js';
 import { searchPreviews, searchCatalog, appleEmbed } from './online.js';
 import * as apple from './apple.js';
 import * as skins from './skins.js';
+import * as backup from './backup.js';
 import { NoteCatch } from './game.js';
 import { h, icon, hueOf, fmtTime } from './ui.js';
 
@@ -1549,9 +1550,109 @@ function settingsView() {
     { key: 'click', label: 'Ring Click Sound', detail: settings.click ? 'On' : 'Off', onSelect: (_, v) => { settings.click = !settings.click; saveSettings(); v.render(); } },
     { key: 'add', label: 'Add Music…', arrow: true, onSelect: () => openFilePicker() },
     ...(canPickFolder ? [{ key: 'folder', label: 'Add a Folder…', arrow: true, onSelect: () => openFolderPicker() }] : []),
+    { key: 'backup', label: 'Back Up & Restore', detail: lastBackupText(), arrow: true, onSelect: () => push(backupView()) },
     { key: 'lib', label: 'Library & Storage', arrow: true, onSelect: () => push(storageView()) },
     { key: 'help', label: 'How to Use', arrow: true, onSelect: () => push(helpView()) },
     { key: 'about', label: 'About', arrow: true, onSelect: () => push(aboutView()) }
+  ]);
+}
+
+/* ---------------- Back Up & Restore ---------------- */
+const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+const getNum = (k) => { try { return Number(localStorage.getItem(k)) || 0; } catch { return 0; } };
+const setNum = (k, v) => { try { localStorage.setItem(k, String(v)); } catch { /* ignore */ } };
+
+function ago(ms) {
+  const d = Math.floor((Date.now() - ms) / 86400000);
+  return d <= 0 ? 'Today' : d === 1 ? 'Yesterday' : `${d} days ago`;
+}
+function lastBackupText() { const t = getNum('pd.lastBackup'); return t ? ago(t) : 'Never'; }
+
+/** A backup is due when something changed since the last one and it's been a few days (or never). */
+function backupDue() {
+  if (!lib.count()) return false;
+  const last = getNum('pd.lastBackup');
+  const changed = getNum('pd.changedAt');
+  if (!last) return lib.playlists().length > 0 || lib.links().length > 0 || lib.count() >= 5;
+  return changed > last && Date.now() - last > 3 * 86400000;
+}
+
+async function doBackup() {
+  try {
+    const result = await backup.saveBackupFile(backup.makeBackup(settings));
+    if (result === 'cancelled') { toast('Backup not saved'); return; }
+    setNum('pd.lastBackup', Date.now());
+    toast(result === 'shared' ? 'Choose \u201cSave to Files\u201d \u2192 iCloud Drive' : 'Backup saved to Downloads', 3000);
+    top().refresh();
+    stack[0].refresh();
+  } catch (err) {
+    console.error(err);
+    toast('Couldn\u2019t make the backup', 2400);
+  }
+}
+
+const backupInput = $('backup-input');
+function pickBackupFile() { backupInput.value = ''; backupInput.click(); }
+backupInput.addEventListener('change', async () => {
+  const f = backupInput.files?.[0];
+  if (!f) return;
+  try {
+    const data = backup.parseBackup(await f.text());
+    const r = await backup.restoreBackup(data, (st) => {
+      for (const k of ['theme', 'custom', 'click', 'alarm']) if (st[k] !== undefined) settings[k] = st[k];
+      saveSettings();
+      applyCurrentSkin();
+    });
+    push(restoreResultView(r));
+  } catch (err) {
+    toast(err.message || 'Restore failed', 3000);
+  }
+});
+
+function restoreResultView(r) {
+  const lines = [
+    info('Restore finished', r.created ? `Backup from ${new Date(r.created).toLocaleDateString()}` : ''),
+    { key: 'm', label: 'Songs matched', detail: `${r.matched} of ${r.total}` },
+    { key: 'p', label: 'Playlists restored', detail: r.playlists },
+    { key: 'l', label: 'Apple Music links', detail: r.links },
+    { key: 's', label: 'Look & settings', detail: 'Restored' }
+  ];
+  if (r.missing.length) {
+    lines.push(info(`${r.missing.length} song${r.missing.length === 1 ? '' : 's'} not on this device yet`, 'Add them with Add Music, then Restore again to finish their playlists'));
+    lines.push({ key: 'add', label: 'Add Music\u2026', arrow: true, onSelect: () => openFilePicker() });
+    r.missing.slice(0, 50).forEach((m, i) => lines.push({ key: `x${i}`, label: m, info: true }));
+  }
+  return new ListView('Restored', lines, { sel: 1 });
+}
+
+function backupView() {
+  return new ListView('Back Up & Restore', () => {
+    const persisted = backupView.persisted;
+    return [
+      { key: 'now', label: 'Back Up Now', sub: `Last backup: ${lastBackupText()}`, arrow: true, onSelect: doBackup },
+      { key: 'restore', label: 'Restore from Backup\u2026', sub: 'Pick a PocketMP3-backup file', arrow: true, onSelect: pickBackupFile },
+      info('Backs up playlists, Quick Mix, Apple Music links, play counts & your look.', 'Song files aren\u2019t included (too big) \u2014 keep your originals in Files or iCloud Drive.'),
+      { key: 'safe', label: 'Keep Songs Safe', detail: persisted == null ? '\u2026' : persisted ? 'On' : 'Tap to turn on', onSelect: async (_, v) => {
+        try { backupView.persisted = await navigator.storage?.persist?.(); } catch { backupView.persisted = false; }
+        toast(backupView.persisted ? 'Your songs are protected from automatic cleanup' : 'iPhone said not yet \u2014 add PocketMP3 to your Home Screen', 3200);
+        v.render();
+      } },
+      ...(isStandalone() ? [] : [{ key: 'home', label: 'Add to Home Screen', sub: 'Best protection from Safari cleanup', arrow: true, onSelect: () => push(homeScreenTip()) }])
+    ];
+  });
+}
+(async () => { try { backupView.persisted = await navigator.storage?.persisted?.(); } catch { backupView.persisted = false; } })();
+
+function homeScreenTip() {
+  return textView('Home Screen', [
+    ['Why'],
+    'Safari erases website storage for sites you haven\u2019t opened in about a week. PocketMP3 on your Home Screen gets its own storage that isn\u2019t erased that way.',
+    ['How (iPhone)'],
+    '1. Open pocketmp3.github.io in Safari.',
+    '2. Tap the Share button (square with an arrow).',
+    '3. Scroll down and tap \u201cAdd to Home Screen\u201d, then Add.',
+    '4. From now on, open PocketMP3 from that icon.',
+    'Note: the Home Screen app has its own storage, so add your songs again there once (or use Restore).'
   ]);
 }
 
@@ -1626,6 +1727,7 @@ function mainMenu() {
       { key: 'music', label: 'Music', arrow: true, onSelect: () => push(musicView()) },
       { key: 'playlists', label: 'Playlists', arrow: true, onSelect: () => push(playlistsView()) }
     ];
+    if (backupDue()) items.unshift({ key: 'nudge', label: '\u26a0 Back Up Now', sub: 'You\u2019ve made changes since your last backup', onSelect: doBackup });
     if (player.state.current) items.push({ key: 'np', label: 'Now Playing', arrow: true, onSelect: () => push(new NowPlayingView()) });
     items.push(
       { key: 'shuf', label: 'Shuffle Songs', onSelect: () => {
@@ -1695,6 +1797,9 @@ player.on((kind) => {
   if (kind === 'track' && stack[0]) stack[0].refresh();
 });
 
+let watchingChanges = false;
+lib.onChange(() => { if (watchingChanges) setNum('pd.changedAt', Date.now()); });
+
 apple.on((kind) => { if (kind === 'auth') { const v = top(); if (v) v.refresh(); } });
 
 lib.onChange(() => {
@@ -1713,10 +1818,16 @@ async function start() {
     console.error(err);
     toast('Storage is blocked in this browser mode', 4000);
   }
+  watchingChanges = true;
   push(mainMenu());
   await player.restore();
   try { if (localStorage.getItem('pd.apple')) apple.resume(); } catch { /* ignore */ }
   stack[0].refresh();
+  // One-time tip when PocketMP3 is used in a Safari tab with songs in it.
+  if (lib.count() && !isStandalone() && !getNum('pd.homeTip')) {
+    setNum('pd.homeTip', Date.now());
+    setTimeout(() => toast('Tip: Add PocketMP3 to your Home Screen to keep songs safe (Settings \u2192 Back Up & Restore)', 4500), 1200);
+  }
   if (!lib.count()) setTimeout(() => { if (!lib.count() && !importing && stack.length === 1) toast('Welcome! Choose Add Music to begin', 3000); }, 600);
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1724,6 +1835,6 @@ async function start() {
 }
 
 // For automated tests only.
-window.__pd = { lib, player, stack, push, pop, settings, skins };
+window.__pd = { lib, player, stack, push, pop, settings, skins, backup };
 
 start();

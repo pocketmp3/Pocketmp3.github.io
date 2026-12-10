@@ -322,3 +322,12 @@ export async function removeLink(id) {
   await db.del('links', id);
   emit();
 }
+
+/* ---------- Backup support ---------- */
+/** Replaces a playlist's songs (used by Restore). Creates the playlist if needed. */
+export async function setPlaylist({ id, name, trackIds, created }) {
+  const p = { id: id || 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name, trackIds: [...trackIds], created: created || Date.now() };
+  await savePlaylist(p);
+  emit();
+  return p;
+}

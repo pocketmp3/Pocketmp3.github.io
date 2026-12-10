@@ -388,6 +388,43 @@ try {
   ok(await page.evaluate(() => document.getElementById('device').classList.contains('theme-custom')), 'custom color survives reload');
   ok(await page.evaluate(() => !!window.__pd.player.state.current), 'last song restored after reload');
 
+  // Back Up & Restore: back up, wipe everything, re-add songs, restore -> playlists come back
+  await page.waitForSelector('.row');
+  await page.waitForTimeout(500);
+  ok((await page.locator('.view').last().innerText()).includes('Back Up Now'), 'main menu reminds you to back up');
+  const plBefore = await page.evaluate(() => window.__pd.lib.playlists().map((p) => [p.name, p.trackIds.length]));
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Settings' }).click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: 'Back Up & Restore' }).click();
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: `${shots}/30-backup.png` });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.view').last().locator('.row', { hasText: 'Back Up Now' }).click()]);
+  const backupPath = path.join(shots, 'backup.json');
+  await dl.saveAs(backupPath);
+  ok(/PocketMP3-backup-\d{4}-\d{2}-\d{2}\.json/.test(dl.suggestedFilename()), `backup file saved (${dl.suggestedFilename()})`);
+  await page.evaluate(async () => { await window.__pd.lib.wipe(); window.__pd.player.pruneMissing(); });
+  ok(await page.evaluate(() => window.__pd.lib.count() === 0 && window.__pd.lib.playlists().length === 0), 'library wiped (like clearing Safari)');
+  await page.setInputFiles('#file-input', files);
+  await page.waitForFunction(() => document.querySelector('.imp-file')?.textContent.includes('center'), null, { timeout: 30000 });
+  await page.click('#center');
+  await page.waitForTimeout(400);
+  await home();
+  await page.locator('.view').last().locator('.row', { hasText: 'Settings' }).click();
+  await page.waitForTimeout(350);
+  await page.locator('.view').last().locator('.row', { hasText: 'Back Up & Restore' }).click();
+  await page.waitForTimeout(350);
+  await page.setInputFiles('#backup-input', backupPath);
+  await page.waitForTimeout(800);
+  ok((await page.locator('#st-title').textContent()) === 'Restored', 'restore shows a summary');
+  await page.screenshot({ path: `${shots}/31-restored.png` });
+  const plAfter = await page.evaluate(() => window.__pd.lib.playlists().map((p) => [p.name, p.trackIds.length]));
+  ok(JSON.stringify(plAfter) === JSON.stringify(plBefore), `playlists rebuilt after restore ${JSON.stringify(plAfter)}`);
+  await page.setInputFiles('#backup-input', backupPath);
+  await page.waitForTimeout(800);
+  const plTwice = await page.evaluate(() => window.__pd.lib.playlists().map((p) => [p.name, p.trackIds.length]));
+  ok(JSON.stringify(plTwice) === JSON.stringify(plBefore), 'restoring twice does not duplicate');
+
   ok(errors.length === 0, `no page errors ${errors.length ? JSON.stringify(errors) : ''}`);
 
   // Desktop size screenshot
