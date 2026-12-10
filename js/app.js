@@ -1550,7 +1550,7 @@ function settingsView() {
     { key: 'click', label: 'Ring Click Sound', detail: settings.click ? 'On' : 'Off', onSelect: (_, v) => { settings.click = !settings.click; saveSettings(); v.render(); } },
     { key: 'add', label: 'Add Music…', arrow: true, onSelect: () => openFilePicker() },
     ...(canPickFolder ? [{ key: 'folder', label: 'Add a Folder…', arrow: true, onSelect: () => openFolderPicker() }] : []),
-    { key: 'backup', label: 'Back Up & Restore', detail: lastBackupText(), arrow: true, onSelect: () => push(backupView()) },
+    { key: 'backup', label: 'Back Up & Restore', sub: backupDue() ? 'Changes since your last backup' : '', detail: lastBackupText(), arrow: true, onSelect: () => push(backupView()) },
     { key: 'lib', label: 'Library & Storage', arrow: true, onSelect: () => push(storageView()) },
     { key: 'help', label: 'How to Use', arrow: true, onSelect: () => push(helpView()) },
     { key: 'about', label: 'About', arrow: true, onSelect: () => push(aboutView()) }
@@ -1727,7 +1727,6 @@ function mainMenu() {
       { key: 'music', label: 'Music', arrow: true, onSelect: () => push(musicView()) },
       { key: 'playlists', label: 'Playlists', arrow: true, onSelect: () => push(playlistsView()) }
     ];
-    if (backupDue()) items.unshift({ key: 'nudge', label: '\u26a0 Back Up Now', sub: 'You\u2019ve made changes since your last backup', onSelect: doBackup });
     if (player.state.current) items.push({ key: 'np', label: 'Now Playing', arrow: true, onSelect: () => push(new NowPlayingView()) });
     items.push(
       { key: 'shuf', label: 'Shuffle Songs', onSelect: () => {

@@ -391,11 +391,12 @@ try {
   // Back Up & Restore: back up, wipe everything, re-add songs, restore -> playlists come back
   await page.waitForSelector('.row');
   await page.waitForTimeout(500);
-  ok((await page.locator('.view').last().innerText()).includes('Back Up Now'), 'main menu reminds you to back up');
+  ok(!(await page.locator('.view').last().innerText()).includes('Back Up'), 'backup is not on the main menu');
   const plBefore = await page.evaluate(() => window.__pd.lib.playlists().map((p) => [p.name, p.trackIds.length]));
   await home();
   await page.locator('.view').last().locator('.row', { hasText: 'Settings' }).click();
   await page.waitForTimeout(350);
+  ok((await page.locator('.view').last().innerText()).includes('Changes since your last backup'), 'Settings shows a quiet backup reminder');
   await page.locator('.view').last().locator('.row', { hasText: 'Back Up & Restore' }).click();
   await page.waitForTimeout(350);
   await page.screenshot({ path: `${shots}/30-backup.png` });
