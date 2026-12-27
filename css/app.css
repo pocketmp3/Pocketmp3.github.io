@@ -914,3 +914,28 @@ body[data-theme="wood"] .btn, body[data-theme="amber"] .btn { background: linear
   cursor: pointer;
 }
 .view:has(.lsearch:not([hidden])) .sbar { top: 11cqw; }
+
+/* ================= Home Screen app: fill the whole screen, edge to edge ================= */
+html { background: var(--page-b); }
+html.standalone body { padding: 0; }
+html.standalone .device {
+  /* Empty strips for the iPhone's clock bar and home bar: nothing tappable goes there. */
+  --top: max(env(safe-area-inset-top, 0px), 24px);
+  --bottom: max(env(safe-area-inset-bottom, 0px), 14px);
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  border-radius: 0;
+  border-width: 0;
+  box-shadow: inset 0 0 0 0.5cqw rgba(255, 255, 255, 0.18), inset 0 -3cqw 6cqw rgba(0, 0, 0, 0.18);
+}
+/* Keep things clear of the iPhone's clock bar (top) and home bar (bottom). */
+html.standalone .hold { top: calc(var(--top) + 1cqw); }
+html.standalone .brand { top: calc(var(--top) + 2cqw); }
+html.standalone .screen {
+  top: calc(var(--top) + 8.5cqw);
+  height: calc(100cqh - var(--top) - var(--bottom) - 8.5cqw - 72cqw - 5cqw - 6cqw);
+}
+html.standalone .wheel { bottom: calc(var(--bottom) + 5cqw); }
+html.standalone .guts { inset: calc(var(--top) + 2cqw) 3cqw calc(var(--bottom) + 2cqw); }
+html.standalone .device.theme-neon { box-shadow: inset 0 0 2cqw rgba(255, 43, 214, 0.45); }

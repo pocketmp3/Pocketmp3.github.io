@@ -1884,6 +1884,8 @@ lib.onChange(() => {
 
 /* ---------------- Start ---------------- */
 async function start() {
+  // Opened from the Home Screen icon: fill the whole screen.
+  if (isStandalone()) document.documentElement.classList.add('standalone');
   applyCurrentSkin();
   updateStatus();
   try {
